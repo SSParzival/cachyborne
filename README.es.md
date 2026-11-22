@@ -97,18 +97,25 @@ y la release final.
 ## Instalar y preparar
 
 ```sh
-git submodule update --init --recursive
-./cachyborne-install.sh
+git submodule update --init --recursive && ./cachyborne-install.sh
+```
+
+El instalador instala con pacman y sudo solo las dependencias que faltan (un
+proveedor como `zlib-ng-compat` cubre `zlib`), compila y enlaza `cachyborne-setup`,
+`cachyborne-launch` y `cachyborne-gui` en `~/.local/bin`, junto con el menú y los
+accesos directos. Con dependencias ya instaladas usa `--user`; con una compilación
+lista, `--user --skip-build`. Conserva este checkout y `out/`: los enlaces apuntan
+aquí. Si el instalador falla, los comandos no quedan instalados; corrige el error
+indicado y vuelve a ejecutarlo.
+
+```sh
 cachyborne-setup /ruta/al/app0 --performance-profile 90
 cachyborne-launch --dry-run
 cachyborne-launch
 ```
 
-El instalador usa pacman con sudo para dependencias, compila y registra comandos,
-menú y accesos directos. Con dependencias ya instaladas usa `--user`; con una
-compilación lista, `--user --skip-build`. Conserva este checkout y `out/`: los
-comandos de `~/.local/bin` apuntan aquí. Sin instalación puedes usar los scripts
-`cachyborne-setup.sh`, `cachyborne-launch.sh` y `cachyborne-gui`.
+Si `~/.local/bin` no está en PATH (fish: `fish_add_path ~/.local/bin`), ejecuta
+`./cachyborne-setup.sh`, `./cachyborne-launch.sh` y `./cachyborne-gui` desde el checkout.
 
 La preparación valida identidad del ejecutable y archivos DCX, enlaza módulos y
 parches, aplica mods en una vista separada y publica una generación solamente al
@@ -158,10 +165,8 @@ intercambiables. Los controles experimentales solo aparecen cuando tienen backen
 ## Actualizar y comprobar
 
 ```sh
-git pull --ff-only
-git submodule update --init --recursive
-bash scripts/check-all.sh
-./cachyborne-install.sh --user --skip-build
+git pull --ff-only && git submodule update --init --recursive
+bash scripts/check-all.sh && ./cachyborne-install.sh --user --skip-build
 cachyborne-setup /ruta/al/app0
 ```
 

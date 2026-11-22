@@ -96,17 +96,24 @@ Broader gameplay, complete BBHost integration and the final release remain in pr
 ## Install
 
 ```sh
-git submodule update --init --recursive
-./cachyborne-install.sh
+git submodule update --init --recursive && ./cachyborne-install.sh
+```
+
+The installer installs only missing pacman dependencies with sudo (a provider such
+as `zlib-ng-compat` satisfies `zlib`), builds, and links `cachyborne-setup`,
+`cachyborne-launch` and `cachyborne-gui` into `~/.local/bin` with menu and desktop
+entries. `--user` uses existing dependencies; `--user --skip-build` installs an
+existing build. Keep this checkout and `out/` in place. If it fails, the commands
+are not installed; fix the reported error and run it again.
+
+```sh
 cachyborne-setup /path/to/app0 --performance-profile 90
 cachyborne-launch --dry-run
 cachyborne-launch
 ```
 
-The installer uses pacman with sudo, builds and registers user commands/menu and
-desktop entries. `--user` uses existing dependencies; `--user --skip-build` installs
-an existing build. Keep this checkout and `out/` in place. Direct equivalents are
-`cachyborne-setup.sh`, `cachyborne-launch.sh` and `cachyborne-gui`.
+Without `~/.local/bin` in PATH (fish: `fish_add_path ~/.local/bin`), run
+`./cachyborne-setup.sh`, `./cachyborne-launch.sh` and `./cachyborne-gui` from the checkout.
 
 Setup validates executable identity/DCX files, prepares linked modules/patches and
 a separate mod view, then atomically publishes a generation. Failed preparation
@@ -145,10 +152,8 @@ The existing BBSC/shadNet co-op implementation does not implement Lantern's room
 protocol; those features cannot be enabled with a launcher switch alone.
 
 ```sh
-git pull --ff-only
-git submodule update --init --recursive
-bash scripts/check-all.sh
-./cachyborne-install.sh --user --skip-build
+git pull --ff-only && git submodule update --init --recursive
+bash scripts/check-all.sh && ./cachyborne-install.sh --user --skip-build
 cachyborne-setup /path/to/app0
 ```
 
