@@ -36,6 +36,7 @@ extern char** environ;
 
 #include "bbport_sections.h"
 #include "bbport_toggles.h"
+#include "shim/bbport_threads.h"
 #include "buffers/buffer_cache.h"
 #include "common/hash.h"
 #include "common/scope_exit.h"
@@ -240,8 +241,8 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
 
 void PipelineCache::QueuePreloaded(std::vector<PreloadJob>& jobs) {
     if (!preload_compiler) {
-        // One thread is left to the game.
-        const u32 threads = std::clamp(std::thread::hardware_concurrency(), 2u, 9u) - 1;
+        // One thread is left to the game; respects process affinity and caps at 8 E-cores.
+        const u32 threads = std::clamp(BbThreads::Available(), 2u, 9u) - 1;
         preload_compiler = std::make_unique<PipelineCompiler>(threads);
     }
     preload_start = std::chrono::steady_clock::now();

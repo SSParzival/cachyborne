@@ -9,8 +9,21 @@ static SDL_JoystickID *observed_gamepad_scan(int *count) {
     ++gamepad_scan_calls;
     return SDL_GetGamepads(count);
 }
+static unsigned rumble_calls;
+static uint16_t last_rumble_low, last_rumble_high;
+static uint32_t last_rumble_ms;
+static bool observed_rumble(SDL_Gamepad *g, uint16_t low, uint16_t high, uint32_t duration_ms) {
+    (void)g;
+    ++rumble_calls;
+    last_rumble_low=low;
+    last_rumble_high=high;
+    last_rumble_ms=duration_ms;
+    return true;
+}
 #define SDL_GetGamepads observed_gamepad_scan
+#define SDL_RumbleGamepad observed_rumble
 #include "../src/runtime_pad.c"
+#undef SDL_RumbleGamepad
 #undef SDL_GetGamepads
 
 static int capture, pointer_wanted;
@@ -261,6 +274,47 @@ int main(void) {
     assert(data.buttons==(BTN_CROSS|BTN_R2|BTN_R1) && data.r2==255);
     assert(bindings[IN_CROSS].key_count==2 && bindings[IN_CROSS].keys[0]==SDL_SCANCODE_X &&
            bindings[IN_CROSS].keys[1]==SDL_SCANCODE_SPACE);
+
+    /* Vibration: duplicate pad_open refused; large/small motor order preserved; idle plugged-in
+     * gamepad stays quiet while keyboard+mouse is active (independent of prompt_forced). */
+    assert(pad_open(1,0,0,NULL)==ERR_ALREADY_OPENED);
+    assert(pad_vibration(1,NULL)==ERR_INVALID_ARG);
+    assert(pad_vibration(99,(const uint8_t[2]){10,20})==ERR_INVALID_HANDLE);
+    rumble_calls=0;
+    /* Active gamepad vibrates with largeMotor -> low, smallMotor -> high. */
+    assert(input_is_kb_mouse==0 && last_pad_input_us>0);
+    const uint8_t motors[2]={100,200};
+    assert(pad_vibration(1,motors)==0);
+    assert(rumble_calls==1 && last_rumble_low==100*257 && last_rumble_high==200*257 && last_rumble_ms==1000);
+    /* Brief keyboard/mouse bump (<10 s since last pad input) keeps gamepad vibration active. */
+    input_is_kb_mouse=1;
+    last_pad_input_us=now_us()-2000000;
+    assert(pad_vibration(1,motors)==0);
+    assert(rumble_calls==2 && last_rumble_low==100*257 && last_rumble_high==200*257);
+    /* Idle >= 10 s under KB+mouse (even when prompt_forced forces PlayStation icons): stops
+     * active rumble once with (0, 0, 0), then suppresses further non-zero rumble calls. */
+    prompt_forced=0;
+    last_pad_input_us=now_us()-PAD_IDLE_RUMBLE_US-1000;
+    assert(pad_vibration(1,motors)==0);
+    assert(rumble_calls==3 && last_rumble_low==0 && last_rumble_high==0 && last_rumble_ms==0);
+    assert(pad_vibration(1,motors)==0);
+    assert(rumble_calls==3);
+    /* Untouched plugged-in gamepad (last_pad_input_us == 0) with KB+mouse active: never rumbles. */
+    last_pad_input_us=0;
+    assert(pad_vibration(1,motors)==0);
+    assert(rumble_calls==3);
+    /* Explicit zero vibration still passes through cleanly. */
+    const uint8_t stop_motors[2]={0,0};
+    assert(pad_vibration(1,stop_motors)==0);
+    assert(rumble_calls==4 && last_rumble_low==0 && last_rumble_high==0);
+    /* Resuming gamepad input immediately re-enables vibration (even if prompt_forced == 2). */
+    prompt_forced=2;
+    assert(pad_read_state(1,&data)==0); /* virtual pad buttons still held -> pad_active == 1 */
+    assert(input_is_kb_mouse==0 && last_pad_input_us>0);
+    assert(pad_vibration(1,motors)==0);
+    assert(rumble_calls==5 && last_rumble_low==100*257 && last_rumble_high==200*257);
+    prompt_forced=-1;
+
     SDL_CloseJoystick(joystick);
     if (gamepad) SDL_CloseGamepad(gamepad);
     gamepad=NULL;

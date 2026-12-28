@@ -35,6 +35,23 @@ inline bool IsCameraCut(CameraStep step, float distance, float degrees) {
     return !(step.moved <= distance && step.turned <= degrees);
 }
 
+// Whether two cameras are available for motion reprojection once CommitFrameCamera() runs:
+// on Frame 2 after a loading screen / warp / respawn, `current` holds Frame 1 and `pass_camera`
+// holds Frame 2 before CommitFrameCamera() shifts them, so upscaling can start without skipping
+// an extra low-res frame.
+inline bool CameraHistoryReady(bool has_depth, bool committed, bool current_valid,
+                               bool previous_valid, bool pass_has_camera,
+                               bool pass_camera_valid) noexcept {
+    if (!has_depth) {
+        return false;
+    }
+    if (committed) {
+        return current_valid && previous_valid;
+    }
+    return (pass_has_camera && pass_camera_valid && current_valid) ||
+           (current_valid && previous_valid);
+}
+
 struct VertexRange {
     uint32_t first{}, count{};
     bool operator==(const VertexRange&) const = default;

@@ -15,12 +15,14 @@
 
 #include "common/hash.h"
 #include "common/serdes.h"
+#include "common/thread.h"
 #include "core/emulator_settings.h"
 #include "render/blob_store.h"
 #include "render/pipeline_cache.h"
 #include "render/pipeline_store.h"
 #include "shader/info.h"
 #include "shader/specialization.h"
+#include "shim/bbport_threads.h"
 #include "vulkan/instance.h"
 
 namespace Vulkan {
@@ -533,7 +535,7 @@ void PipelineCache::WarmUp() {
         std::vector<std::unique_ptr<GraphicsPipeline>> made(jobs.size());
         std::atomic<size_t> next{0};
         std::atomic<u32> failed{0};
-        const u32 threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+        const u32 threads = std::clamp(BbThreads::Available(), 1u, 8u);
         const auto work = [&] {
             for (size_t i; (i = next.fetch_add(1)) < jobs.size();) {
                 try {
@@ -545,7 +547,10 @@ void PipelineCache::WarmUp() {
         };
         std::vector<std::thread> pool;
         for (u32 t = 1; t < threads; ++t) {
-            pool.emplace_back(work);
+            pool.emplace_back([&] {
+                Common::SetCurrentThreadName("bb:ShaderCompile");
+                work();
+            });
         }
         work();
         for (auto& thread : pool) {

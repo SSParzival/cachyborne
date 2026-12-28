@@ -92,6 +92,9 @@ static int initialized, opened, sdl_ready;
 static SDL_Gamepad *gamepad;
 static size_t reads;
 static uint8_t connected_count;
+static int input_is_kb_mouse, pad_rumbling;
+static uint64_t last_pad_input_us;
+#define PAD_IDLE_RUMBLE_US (UINT64_C(10) * 1000000)
 
 /* The pad by topic, in src/runtime_pad/ (one translation unit with this file). */
 #include "runtime_pad/calibration.c"
@@ -173,12 +176,31 @@ static ABI int32_t pad_info(int32_t handle, ControllerInfo *info) {
     pthread_mutex_unlock(&lock);
     return 0;
 }
+/* Do not vibrate a plugged-in controller sitting idle on the desk while the player uses
+ * keyboard and mouse (bbhost v0.3.0: rests after 10 s without gamepad input, or immediately if
+ * never touched). Independent of prompt_forced so icon overrides never silence or wake rumble. */
+static int pad_vibration_suppressed(uint64_t now) {
+    if (!input_is_kb_mouse) return 0;
+    if (!last_pad_input_us) return 1;
+    return now>=last_pad_input_us && (now-last_pad_input_us)>=PAD_IDLE_RUMBLE_US;
+}
 static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
     if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!param) return ERR_INVALID_ARG;
     pthread_mutex_lock(&lock);
     SDL_Gamepad *g=current_gamepad();
-    if (g) SDL_RumbleGamepad(g,(uint16_t)(param[0]*257),(uint16_t)(param[1]*257),1000);
+    if (g) {
+        const uint16_t low=(uint16_t)(param[0]*257), high=(uint16_t)(param[1]*257);
+        if ((low || high) && pad_vibration_suppressed(now_us())) {
+            if (pad_rumbling) {
+                SDL_RumbleGamepad(g,0,0,0);
+                pad_rumbling=0;
+            }
+        } else {
+            SDL_RumbleGamepad(g,low,high,1000);
+            pad_rumbling=(low || high) ? 1 : 0;
+        }
+    }
     pthread_mutex_unlock(&lock);
     return 0;
 }

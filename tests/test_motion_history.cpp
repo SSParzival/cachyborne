@@ -225,5 +225,20 @@ int main() {
         assert(boss_b.load == boss_a.store && boss_b.store != 0);
     }
 
-    std::puts("Motion history: PASS (ranges, restart, offsets, matching, instances, anchors, capacity, priority, gating, index cache, jitter)");
+    // Camera readiness across loading screens / warps / respawns:
+    // - Loading screen (no depth): not ready.
+    // - Frame 1 after InvalidateHistory (only pass_camera valid): not ready yet.
+    // - Frame 2 after InvalidateHistory (Frame 1 in current, Frame 2 in pass_camera, previous still
+    //   invalid before CommitFrameCamera): ready immediately without skipping an extra frame.
+    // - Invalid pass_camera with no previous camera: not ready.
+    // - Already committed frame requires both current and previous valid.
+    assert(!CameraHistoryReady(false, false, true, true, true, true));
+    assert(!CameraHistoryReady(true, false, false, false, true, true));
+    assert(CameraHistoryReady(true, false, true, false, true, true));
+    assert(!CameraHistoryReady(true, false, true, false, true, false));
+    assert(!CameraHistoryReady(true, false, true, false, false, false));
+    assert(CameraHistoryReady(true, true, true, true, false, false));
+    assert(!CameraHistoryReady(true, true, true, false, true, true));
+
+    std::puts("Motion history: PASS (ranges, restart, offsets, matching, instances, anchors, capacity, priority, gating, index cache, jitter, camera readiness)");
 }

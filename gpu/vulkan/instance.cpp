@@ -364,9 +364,9 @@ void Instance::CreateDevice() {
     ext.cooperative_matrix =
         query.get<vk::PhysicalDeviceCooperativeMatrixFeaturesKHR>().cooperativeMatrix &&
         enable(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
-    ext.float8 = ext.cooperative_matrix &&
-                 query.get<vk::PhysicalDeviceShaderFloat8FeaturesEXT>()
-                     .shaderFloat8CooperativeMatrix &&
+    const auto& float8_features = query.get<vk::PhysicalDeviceShaderFloat8FeaturesEXT>();
+    ext.float8 = ext.cooperative_matrix && float8_features.shaderFloat8 &&
+                 float8_features.shaderFloat8CooperativeMatrix &&
                  enable(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME);
     ext.shader_clock = enable(VK_KHR_SHADER_CLOCK_EXTENSION_NAME);
     // Low latency (NVIDIA Reflex, render/vk_low_latency): the frame IDs of presents and the

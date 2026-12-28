@@ -382,8 +382,8 @@ void TemporalUpscaler::OnDisplayPassStart(VAddr address) {
     // Finish that scene at the display-copy boundary, while its camera and depth still exist.
     // The display pass then reads the same output-size image as frames which have UI.
     static const bool finish_without_ui = !bb_env_off("BB_SCENE_WITHOUT_UI");
-    if (finish_without_ui && Scaled() && !ui_phase && ldr_target && camera_motion.Ready()) {
-        if (Active() && !failed) {
+    if (finish_without_ui && Scaled() && !ui_phase && ldr_target) {
+        if (camera_motion.Ready() && Active() && !failed) {
             RunScaled();
         }
         if (!ui_phase) {

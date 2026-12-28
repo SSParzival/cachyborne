@@ -44,16 +44,35 @@ static unsigned free_calls = 0;
 static uint64_t last_freed_phys = 0;
 static uint64_t last_freed_size = 0;
 static int shrink_deferred_inside_alloc = 0;
+static unsigned alloc_delay_us = 0;
+
+static int model_has_overlap_locked(uint64_t phys, uint64_t size) {
+    if (!size || phys > UINT64_MAX - size) return 1;
+    const uint64_t end = phys + size;
+    for (size_t i = 0; i < model_count; ++i) {
+        const uint64_t c_phys = model_chunks[i].phys;
+        const uint64_t c_end = c_phys + model_chunks[i].size;
+        if (c_phys < end && phys < c_end) return 1;
+    }
+    return 0;
+}
 
 static int model_chunk_alloc(uint64_t phys, uint64_t size) {
     assert(size > 0 && size <= POOL_SIZE && phys <= POOL_SIZE - size);
     int fd = -1;
     pthread_mutex_lock(&model_lock);
+    if (model_has_overlap_locked(phys, size)) {
+        pthread_mutex_unlock(&model_lock);
+        return -1;
+    }
     ++alloc_calls;
     const int mode = next_mode;
     const int shrink = shrink_deferred_inside_alloc;
+    const unsigned delay = alloc_delay_us;
     shrink_deferred_inside_alloc = 0;
     pthread_mutex_unlock(&model_lock);
+
+    if (delay) usleep(delay);
 
     if (mode == 1) {
         fd = CHUNK_IMPORTED;
@@ -64,8 +83,12 @@ static int model_chunk_alloc(uint64_t phys, uint64_t size) {
     }
 
     pthread_mutex_lock(&model_lock);
+    if (model_count >= 32 || model_has_overlap_locked(phys, size)) {
+        pthread_mutex_unlock(&model_lock);
+        if (fd >= 0) close(fd);
+        return -1;
+    }
     last_alloc_fd = fd;
-    assert(model_count < 32);
     /* Faithfully mirror BbGuestMemory::detail::AllocChunk sorted insertion. */
     size_t i = model_count++;
     for (; i > 0 && model_chunks[i - 1].phys > phys; --i) {
@@ -106,6 +129,40 @@ static void *commit_worker(void *p) {
     CommitArg *a = (CommitArg *)p;
     a->rc = runtime_memory_commit(a->phys, a->size);
     return NULL;
+}
+
+typedef struct { uint64_t phys, size; int iters; } StressArg;
+static void *stress_commit_decommit(void *p) {
+    StressArg *a = (StressArg *)p;
+    for (int i = 0; i < a->iters; ++i) {
+        runtime_memory_commit_ahead(a->phys, a->size);
+        (void)runtime_memory_commit(a->phys, a->size);
+        (void)runtime_memory_decommit(a->phys, a->size);
+    }
+    return NULL;
+}
+
+static void wait_all_ahead_done(void) {
+    pthread_mutex_lock(&ahead_mutex);
+    for (;;) {
+        int busy = 0;
+        for (size_t i = 0; i < AHEAD_SLOTS; ++i) {
+            if (ahead[i].state == 1) { busy = 1; break; }
+        }
+        if (!busy) break;
+        pthread_cond_wait(&ahead_cond, &ahead_mutex);
+    }
+    pthread_mutex_unlock(&ahead_mutex);
+}
+
+static size_t count_ahead_slots(void) {
+    pthread_mutex_lock(&ahead_mutex);
+    size_t n = 0;
+    for (size_t i = 0; i < AHEAD_SLOTS; ++i) {
+        if (ahead[i].state) ++n;
+    }
+    pthread_mutex_unlock(&ahead_mutex);
+    return n;
 }
 
 int main(void) {
@@ -182,6 +239,74 @@ int main(void) {
     assert(runtime_memory_decommit(phys2, size) == 0);
     assert(model_count == 0);
 
-    puts("PASS: heap commit overflow, pre-chunk rollback, live-chunk preservation, and concurrent commit/ahead race");
+    /* Case 7: overlapping commit_ahead pieces (completed, dma-buf) followed by full-range commit
+     * must drain/close/free overlapping ahead slots so AllocChunk never collides or leaks. */
+    next_mode = 0;
+    alloc_calls = free_calls = 0;
+    deferred_phys = phys;
+    deferred_end = phys + 3 * size;
+    runtime_memory_commit_ahead(phys, size);
+    wait_all_ahead_done();
+    const int ahead_fd0 = last_alloc_fd;
+    runtime_memory_commit_ahead(phys + size, size);
+    wait_all_ahead_done();
+    const int ahead_fd1 = last_alloc_fd;
+    assert(ahead_fd0 >= 0 && ahead_fd1 >= 0 && ahead_fd0 != ahead_fd1);
+    assert(count_ahead_slots() == 2 && model_count == 2);
+
+    assert(runtime_memory_commit(phys, 3 * size) == 0);
+    assert(count_ahead_slots() == 0);
+    assert(alloc_calls == 3 && free_calls == 2 && model_count == 1);
+    assert(model_chunks[0].phys == phys && model_chunks[0].size == 3 * size);
+    /* Linux reuses the lowest closed fd number: the new 48 MiB chunk may reuse ahead_fd0 (the
+     * lowest closed fd), while the other discarded fd must be closed (EBADF), and after decommit
+     * both fd numbers must be EBADF (proving zero leaked fds). */
+    assert(last_alloc_fd == ahead_fd0 || (fcntl(ahead_fd0, F_GETFD) == -1 && errno == EBADF));
+    assert(last_alloc_fd == ahead_fd1 || (fcntl(ahead_fd1, F_GETFD) == -1 && errno == EBADF));
+    assert(runtime_memory_decommit(phys, 3 * size) == 0);
+    assert(fcntl(ahead_fd0, F_GETFD) == -1 && errno == EBADF);
+    assert(fcntl(ahead_fd1, F_GETFD) == -1 && errno == EBADF);
+    assert(model_count == 0);
+
+    /* Case 8: in-flight overlapping commit_ahead (CHUNK_IMPORTED) followed by full-range commit
+     * waits for ahead_main, releases the overlapping imported chunk, and commits cleanly. */
+    next_mode = 1;
+    alloc_delay_us = 20000;
+    alloc_calls = free_calls = 0;
+    runtime_memory_commit_ahead(phys, size);
+    assert(runtime_memory_commit(phys, 2 * size) == 0);
+    alloc_delay_us = 0;
+    assert(count_ahead_slots() == 0 && model_count == 1);
+    assert(model_chunks[0].phys == phys && model_chunks[0].size == 2 * size);
+    assert(runtime_memory_decommit(phys, 2 * size) == 0);
+    assert(model_count == 0);
+
+    /* Case 9: runtime_memory_decommit rejects uint64 overflow, zero size, and unaligned ranges. */
+    next_mode = 0;
+    assert(runtime_memory_commit(phys, size) == 0);
+    assert(runtime_memory_decommit(phys, UINT64_C(0xFFFFFFFFFFFFF000)) == -1);
+    assert(runtime_memory_decommit(0x1000, UINT64_C(0xFFFFFFFFFFFFF000)) == -1);
+    assert(runtime_memory_decommit(phys, 0) == -1);
+    assert(runtime_memory_decommit(phys, PAGE / 2) == -1);
+    assert(runtime_memory_decommit(POOL_SIZE, PAGE) == -1);
+    assert(model_count == 1);
+    assert(runtime_memory_decommit(phys, size) == 0);
+    assert(model_count == 0);
+
+    /* Case 10: concurrent commit / decommit / commit_ahead stress (TSan + leak-free). */
+    next_mode = 0;
+    StressArg sa1 = {phys, size, 40}, sa2 = {phys, size, 40};
+    pthread_t st1, st2;
+    assert(pthread_create(&st1, NULL, stress_commit_decommit, &sa1) == 0);
+    assert(pthread_create(&st2, NULL, stress_commit_decommit, &sa2) == 0);
+    pthread_join(st1, NULL);
+    pthread_join(st2, NULL);
+    (void)runtime_memory_decommit(phys, size);
+    /* Drain any trailing speculative ahead slot via a full commit+decommit cycle. */
+    assert(runtime_memory_commit(phys, size) == 0);
+    assert(runtime_memory_decommit(phys, size) == 0);
+    assert(count_ahead_slots() == 0 && model_count == 0);
+
+    puts("PASS: heap commit overflow, pre-chunk rollback, live-chunk preservation, overlapping ahead drain, decommit overflow, and concurrent commit/decommit/ahead");
     return 0;
 }

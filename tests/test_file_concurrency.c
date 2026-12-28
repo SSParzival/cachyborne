@@ -50,6 +50,36 @@ static void *mount_worker(void *arg) {
     return NULL;
 }
 
+typedef struct {
+    const char *dir;
+    int start_flag;
+    int stop_flag;
+    int commits;
+} SaveRaceCtx;
+
+static void *double_mount_worker(void *arg) {
+    SaveRaceCtx *ctx = (SaveRaceCtx *)arg;
+    while (!__atomic_load_n(&ctx->start_flag, __ATOMIC_ACQUIRE)) {}
+    for (int i = 0; i < 150; ++i) {
+        assert(runtime_file_mount("/savedata1", ctx->dir) == 0);
+    }
+    return NULL;
+}
+
+static void *save_open_worker(void *arg) {
+    SaveRaceCtx *ctx = (SaveRaceCtx *)arg;
+    while (!__atomic_load_n(&ctx->start_flag, __ATOMIC_ACQUIRE)) {}
+    while (!__atomic_load_n(&ctx->stop_flag, __ATOMIC_ACQUIRE)) {
+        const int64_t fd = do_open("/savedata1/userdata0001", 0x601, 0644);
+        if (fd == -ENOENT) continue;
+        assert(fd >= 3);
+        assert(do_write((int)fd, "RACE_OK", 7) == 7);
+        assert(do_close((int)fd) == 0);
+        ++ctx->commits;
+    }
+    return NULL;
+}
+
 int main(void) {
     char root[] = "/tmp/cachy_file_conc_XXXXXX";
     assert(mkdtemp(root) != NULL);
@@ -100,8 +130,49 @@ int main(void) {
     pthread_join(r2, NULL);
     pthread_join(m, NULL);
 
+    /* Concurrent double-mount of /savedata1 racing with do_open/do_write/do_close must never
+     * unlink a live .bbtmp file and must remain TSan-clean. */
+    char save_dir[] = "/tmp/cachy_file_save_XXXXXX";
+    assert(mkdtemp(save_dir) != NULL);
+    for (int round = 0; round < 40; ++round) {
+        SaveRaceCtx ctx = {.dir = save_dir, .start_flag = 0, .stop_flag = 0, .commits = 0};
+        pthread_t dm1, dm2, opener;
+        assert(pthread_create(&dm1, NULL, double_mount_worker, &ctx) == 0);
+        assert(pthread_create(&dm2, NULL, double_mount_worker, &ctx) == 0);
+        assert(pthread_create(&opener, NULL, save_open_worker, &ctx) == 0);
+        __atomic_store_n(&ctx.start_flag, 1, __ATOMIC_RELEASE);
+        pthread_join(dm1, NULL);
+        pthread_join(dm2, NULL);
+        __atomic_store_n(&ctx.stop_flag, 1, __ATOMIC_RELEASE);
+        pthread_join(opener, NULL);
+        runtime_file_unmount("/savedata1");
+    }
+    char saved1[1024];
+    snprintf(saved1, sizeof(saved1), "%s/userdata0001", save_dir);
+    unlink(saved1);
+
+    /* Saturated mount table (MAX_MOUNTS) fails cleanly WITHOUT running remove_stale_temps(). */
+    char keep_tmp[1024];
+    snprintf(keep_tmp, sizeof(keep_tmp), "%s/userdata0002.999.bbtmp", save_dir);
+    int kfd = open(keep_tmp, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    assert(kfd >= 0);
+    close(kfd);
+    char extra_mounts[MAX_MOUNTS][32];
+    size_t added = 0;
+    while (mount_count < MAX_MOUNTS) {
+        snprintf(extra_mounts[added], sizeof(extra_mounts[added]), "/fill%zu", added);
+        assert(runtime_file_mount(extra_mounts[added], root) == 0);
+        ++added;
+    }
+    assert(runtime_file_mount("/savedata_overflow", save_dir) == -1);
+    assert(access(keep_tmp, F_OK) == 0);
+    for (size_t i = 0; i < added; ++i) runtime_file_unmount(extra_mounts[i]);
+    runtime_file_unmount("/app0");
+
+    unlink(keep_tmp);
+    rmdir(save_dir);
     unlink(committed);
     rmdir(root);
-    puts("PASS: runtime_file concurrent mounts_lock, stale .bbtmp cleanup ordering, and atomic save commit");
+    puts("PASS: runtime_file concurrent mounts_lock, stale .bbtmp cleanup ordering, double-mount save race, MAX_MOUNTS guard, and atomic save commit");
     return 0;
 }

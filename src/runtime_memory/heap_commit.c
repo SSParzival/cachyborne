@@ -44,8 +44,15 @@ static void *ahead_main(void *arg) {
     printf("Runtime: direct memory %#" PRIx64 "+%" PRIu64 " MiB: its chunk made ahead in %.0f ms%s\n",phys,size>>20,
            (trap_now_ns()-t0)/1e6,fd>=0 || fd==CHUNK_IMPORTED ? "" : " (failed)");
     pthread_mutex_lock(&ahead_mutex);
-    ahead[slot].fd=fd;
-    ahead[slot].state=2;
+    if (fd>=0 || fd==CHUNK_IMPORTED) {
+        ahead[slot].fd=fd;
+        ahead[slot].state=2;
+    } else {
+        ahead[slot].fd=-1;
+        ahead[slot].phys=0;
+        ahead[slot].size=0;
+        ahead[slot].state=0;
+    }
     pthread_cond_broadcast(&ahead_cond);
     pthread_mutex_unlock(&ahead_mutex);
     return NULL;
@@ -53,15 +60,17 @@ static void *ahead_main(void *arg) {
 void runtime_memory_commit_ahead(uint64_t phys, uint64_t size) {
     if (!chunk_alloc || private_import || !chunk_fds || !valid_phys_range(phys,size) ||
         in_host_only(phys)) return;
-    read_lock();
-    const int eligible=commit_eligible_locked(phys,size);
-    read_unlock();
-    if (!eligible) return;
     pthread_mutex_lock(&ahead_mutex);
     if (commit_inflight_size && commit_inflight_phys<phys+size &&
         phys<commit_inflight_phys+commit_inflight_size) {
         pthread_mutex_unlock(&ahead_mutex); return;
     }
+    /* Lock order: commit_mutex -> ahead_mutex -> rwlock. Checking eligibility under ahead_mutex
+     * closes the TOCTOU window where an already-committed range could launch a redundant chunk. */
+    read_lock();
+    const int eligible=commit_eligible_locked(phys,size);
+    read_unlock();
+    if (!eligible) { pthread_mutex_unlock(&ahead_mutex); return; }
     size_t slot=AHEAD_SLOTS;
     for (size_t i=0;i<AHEAD_SLOTS;++i) {
         if (ahead[i].state && ahead[i].phys<phys+size && phys<ahead[i].phys+ahead[i].size) {
@@ -75,23 +84,57 @@ void runtime_memory_commit_ahead(uint64_t phys, uint64_t size) {
     pthread_t thread;
     if (pthread_create(&thread,NULL,ahead_main,(void *)(uintptr_t)slot)==0) { pthread_detach(thread); return; }
     pthread_mutex_lock(&ahead_mutex);
-    ahead[slot].state=0;
+    ahead[slot].state=0; ahead[slot].phys=0; ahead[slot].size=0; ahead[slot].fd=-1;
+    pthread_cond_broadcast(&ahead_cond);
     pthread_mutex_unlock(&ahead_mutex);
 }
-/* The chunk made ahead for exactly [phys,+size) (waited for while it is being made): 1 and *fd,
- * else 0. */
-static int take_ahead(uint64_t phys, uint64_t size, int *fd) {
+/* Drains any ahead[] slots overlapping [phys, +size) while commit_inflight covers the range.
+ * If fd!=NULL and an exact [phys, +size) chunk exists, returns 1 and sets *fd; overlapping
+ * non-exact chunks are closed and released outside ahead_mutex so they cannot leak or collide
+ * with HasChunkOverlapLocked in AllocChunk. */
+static int drain_or_take_ahead(uint64_t phys, uint64_t size, int *fd) {
+    struct { uint64_t phys, size; int fd; } discard[AHEAD_SLOTS];
+    size_t discard_count=0;
     int took=0;
     pthread_mutex_lock(&ahead_mutex);
-    for (size_t i=0;i<AHEAD_SLOTS;++i) {
-        if (!ahead[i].state || ahead[i].phys!=phys || ahead[i].size!=size) continue;
-        while (ahead[i].state==1) pthread_cond_wait(&ahead_cond,&ahead_mutex);
-        if (ahead[i].fd>=0 || ahead[i].fd==CHUNK_IMPORTED) { *fd=ahead[i].fd; took=1; }
-        ahead[i].state=0;
-        break;
+    for (;;) {
+        int waiting=0;
+        for (size_t i=0;i<AHEAD_SLOTS;++i) {
+            if (!ahead[i].state) continue;
+            if (!(ahead[i].phys<phys+size && phys<ahead[i].phys+ahead[i].size)) continue;
+            if (ahead[i].state==1) {
+                pthread_cond_wait(&ahead_cond,&ahead_mutex);
+                waiting=1;
+                break;
+            }
+            if (fd && !took && ahead[i].phys==phys && ahead[i].size==size) {
+                if (ahead[i].fd>=0 || ahead[i].fd==CHUNK_IMPORTED) { *fd=ahead[i].fd; took=1; }
+            } else if (ahead[i].fd>=0 || ahead[i].fd==CHUNK_IMPORTED) {
+                discard[discard_count].phys=ahead[i].phys;
+                discard[discard_count].size=ahead[i].size;
+                discard[discard_count].fd=ahead[i].fd;
+                ++discard_count;
+            }
+            ahead[i].state=0; ahead[i].phys=0; ahead[i].size=0; ahead[i].fd=-1;
+        }
+        if (!waiting) break;
     }
     pthread_mutex_unlock(&ahead_mutex);
+    if (discard_count) {
+        read_lock();
+        void (*release)(uint64_t, uint64_t)=chunk_free;
+        read_unlock();
+        for (size_t i=0;i<discard_count;++i) {
+            if (discard[i].fd>=0) close(discard[i].fd);
+            if (release) release(discard[i].phys,discard[i].size);
+            printf("Runtime: a chunk made ahead for direct memory %#" PRIx64 "+%" PRIu64 " MiB was discarded\n",
+                   discard[i].phys,discard[i].size>>20);
+        }
+    }
     return took;
+}
+static int take_ahead(uint64_t phys, uint64_t size, int *fd) {
+    return drain_or_take_ahead(phys,size,fd);
 }
 static void commit_unlock(void) {
     pthread_mutex_lock(&ahead_mutex);
@@ -147,8 +190,8 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
         queue_hook(HOOK_MAP,va,size);
         write_unlock();
         release_pre_chunks();
-        commit_unlock();
         flush_hooks();
+        commit_unlock();
         printf("Runtime: heap grown: direct memory %#" PRIx64 "+%" PRIu64 " MiB imported by the GPU (private)\n",phys,size>>20);
         return 0;
     }
@@ -186,8 +229,8 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
         const uint64_t t3=trap_now_ns();
         write_unlock();
         release_pre_chunks();
-        commit_unlock();
         flush_hooks();
+        commit_unlock();
         const uint64_t t4=trap_now_ns();
         printf("Runtime: heap grown: direct memory %#" PRIx64 "+%" PRIu64 " MiB imported by the GPU "
                "(import %.1f ms, lock wait %.1f ms, locked %.1f ms, GPU side told %.1f ms)\n",phys,size>>20,
@@ -216,8 +259,8 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
     }
     write_unlock();
     release_pre_chunks();
-    commit_unlock();
     flush_hooks();
+    commit_unlock();
     printf("Runtime: heap grown: direct memory %#" PRIx64 "+%" PRIu64 " MiB now has its GPU memory%s\n",
            phys,size>>20,touched ? " (the memfd's pages there copied)" : "");
     return 0;
@@ -259,15 +302,23 @@ void runtime_memory_discard_direct(uint64_t phys, uint64_t size) {
  * again goes back to the memfd (a hole: no RAM), the GPU side is told, its chunk is freed. 0, or
  * -1 when it cannot. */
 int runtime_memory_decommit(uint64_t phys, uint64_t size) {
+    if (!valid_phys_range(phys,size)) return -1;
+    pthread_mutex_lock(&commit_mutex);
+    pthread_mutex_lock(&ahead_mutex);
+    commit_inflight_phys=phys; commit_inflight_size=size;
+    pthread_mutex_unlock(&ahead_mutex);
+    drain_or_take_ahead(phys,size,NULL);
     write_lock();
-    if (!chunk_free || !(deferred_end>deferred_phys) || phys<deferred_phys || phys+size>deferred_end) {
-        write_unlock(); return -1;
+    if (!chunk_free || !(deferred_end>deferred_phys) || phys<deferred_phys || size>deferred_end-phys) {
+        write_unlock(); commit_unlock(); return -1;
     }
     if (private_import) {
         /* Private regions: the piece's import goes; its pages go back to the system (zero again). */
         uint64_t next;
         const Region *pr=region_at(phys,&next);
-        if (!pr || pr->fd!=CHUNK_PRIVATE || phys+size>pr->phys+pr->size) { write_unlock(); return -1; }
+        if (!pr || pr->fd!=CHUNK_PRIVATE || size>pr->phys+pr->size-phys) {
+            write_unlock(); commit_unlock(); return -1;
+        }
         const uintptr_t va=pr->va+(phys-pr->phys);
         madvise((void *)va,size,MADV_DONTNEED);
         queue_hook(HOOK_UNMAP,va,size);
@@ -276,6 +327,7 @@ int runtime_memory_decommit(uint64_t phys, uint64_t size) {
         write_unlock();
         flush_hooks();
         release(phys,size);
+        commit_unlock();
         printf("Runtime: heap shrunk: direct memory %#" PRIx64 "+%" PRIu64 " MiB gave its GPU memory back (private)\n",phys,size>>20);
         return 0;
     }
@@ -300,12 +352,14 @@ int runtime_memory_decommit(uint64_t phys, uint64_t size) {
         write_unlock();
         flush_hooks();
         release(phys,size);
+        commit_unlock();
         printf("Runtime: heap shrunk: direct memory %#" PRIx64 "+%" PRIu64 " MiB gave its GPU memory back (host import)\n",phys,size>>20);
         return 0;
     }
     /* Only where the GPU library frees the chunk (dma-buf chunks; not host imports). */
-    if (index==region_count || regions[index].fd<0 || !chunk_free || !(deferred_end>deferred_phys) ||
-        phys<deferred_phys || phys+size>deferred_end) { write_unlock(); return -1; }
+    if (index==region_count || regions[index].fd<0) {
+        write_unlock(); commit_unlock(); return -1;
+    }
     const int fd=regions[index].fd;
     for (size_t i=0;i<vma_count;++i) {
         const Vma v=vmas[i];
@@ -333,6 +387,7 @@ int runtime_memory_decommit(uint64_t phys, uint64_t size) {
     write_unlock();
     flush_hooks();
     if (release) release(phys,size);
+    commit_unlock();
     printf("Runtime: heap shrunk: direct memory %#" PRIx64 "+%" PRIu64 " MiB gave its GPU memory back\n",phys,size>>20);
     return 0;
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "bbport_button_prompts.h"
+#include "common/thread.h"
 #include "shim/bb_env.h"
 
 #include <algorithm>
@@ -117,6 +118,7 @@ u32 Le32(const u8* p) {
 
 /// The icons' hashes from the game's menu/common.tpf.dcx (DCX: zlib "DFLT"; TPF of the PS4).
 void LoadTable() {
+    Common::SetCurrentThreadName("bb:Decompress");
     char path[1024];
     constexpr const char* Guest = "/app0/dvdroot_ps4/menu/common.tpf.dcx";
     if (runtime_file_host_path(Guest, path, sizeof(path)) != 0) {

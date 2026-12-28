@@ -164,6 +164,58 @@ int main() {
         cached.Close();
     }
 
+    // ForEachBlob streams one blob at a time without holding ahead_mutex across callbacks:
+    // reentrant Load(), Save(), and FinishPreload() stay deadlock-free, 0-byte blobs are
+    // preserved, and non-preloaded types (.in) still fall back to disk while ahead is active.
+    {
+        BbCache::BlobStore stream;
+        stream.Open();
+        assert(stream.Save(BlobType::ShaderMeta, "empty_meta", std::vector<u8>{}));
+        assert(stream.Save(BlobType::ShaderMeta, "meta_a", std::vector<u8>{11, 22}));
+        assert(stream.Save(BlobType::ShaderMeta, "meta_b", std::vector<u8>{33, 44}));
+        assert(stream.Save(BlobType::ShaderBinary, "meta_a", std::vector<u32>{0x07230203u}));
+        assert(stream.Save(BlobType::ShaderInput, "input_only", std::vector<u8>{7, 8, 9}));
+        assert(stream.Flush());
+        stream.Close();
+
+        stream.Open();
+        unsetenv("BB_CACHE_READ_AHEAD");
+        stream.ReadAhead();
+
+        // Non-preloaded .in files are served from disk even while ahead holds .meta/.spv blobs.
+        int input_hits = 0;
+        stream.ForEachBlob(BlobType::ShaderInput, [&](std::vector<u8>&& data) {
+            assert((data == std::vector<u8>{7, 8, 9}));
+            ++input_hits;
+        });
+        assert(input_hits == 1);
+
+        // Reentrant Load() + Save() inside ForEachBlob callback: must see empty_meta and never deadlock.
+        int meta_hits = 0;
+        int empty_hits = 0;
+        stream.ForEachBlob(BlobType::ShaderMeta, [&](std::vector<u8>&& data) {
+            ++meta_hits;
+            if (data.empty()) {
+                ++empty_hits;
+            }
+            std::vector<u32> spv;
+            stream.Load(BlobType::ShaderBinary, "meta_a", spv);
+            assert((spv == std::vector<u32>{0x07230203u}));
+            assert(stream.Save(BlobType::ShaderProfile, "reentrant", std::vector<u8>{1}));
+        });
+        assert(meta_hits == 3 && empty_hits == 1);
+        assert(stream.Flush());
+
+        // Reentrant FinishPreload() during ForEachBlob stops safely without UB or deadlock.
+        int stopped_hits = 0;
+        stream.ForEachBlob(BlobType::ShaderMeta, [&](std::vector<u8>&&) {
+            ++stopped_hits;
+            stream.FinishPreload();
+        });
+        assert(stopped_hits == 1);
+        stream.Close();
+    }
+
     // Open() removes orphaned regular .tmp files from interrupted runs without touching directories
     // or valid cache entries; multi-threaded ReadAhead handles >64 blobs cleanly.
     {

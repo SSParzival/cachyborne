@@ -277,20 +277,34 @@ void BlobStore::ForEachBlob(BlobType type,
                             const std::function<void(std::vector<u8>&& data)>& func) {
     const std::string ext = Extension(type);
     {
-        std::vector<std::vector<u8>> buffered;
+        // Collect matching keys only (not deep-copied payloads) so startup WarmUp() passes do not
+        // double the preloaded blob footprint in RAM on 16 GB systems. Unlock ahead_mutex before
+        // invoking func so reentrant Load()/Save()/FinishPreload() calls stay deadlock-free.
+        std::vector<std::string> keys;
         {
             std::scoped_lock lk{ahead_mutex};
             if (!ahead.empty()) {
-                for (const auto& [name, bytes] : ahead) {
+                for (const auto& [name, _] : ahead) {
                     if (name.ends_with(ext)) {
-                        buffered.push_back(bytes);
+                        keys.push_back(name);
                     }
                 }
             }
         }
-        if (!buffered.empty()) {
-            for (auto& bytes : buffered) {
-                func(std::move(bytes));
+        if (!keys.empty()) {
+            for (const auto& key : keys) {
+                std::vector<u8> copy;
+                bool found = false;
+                {
+                    std::scoped_lock lk{ahead_mutex};
+                    if (const auto it = ahead.find(key); it != ahead.end()) {
+                        copy = it->second;
+                        found = true;
+                    }
+                }
+                if (found) {
+                    func(std::move(copy));
+                }
             }
             return;
         }

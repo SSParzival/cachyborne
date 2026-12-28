@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/types.h"
+#include "upscale/motion_history.h"
 #include "vulkan/vk_common.h"
 #include "buffers/buffer.h"
 #include "textures/image.h"
@@ -49,7 +50,8 @@ public:
 
     /// Both cameras and the scene depth of the current frame are known.
     [[nodiscard]] bool Ready() const noexcept {
-        return current.valid && previous.valid && depth_id;
+        return Motion::CameraHistoryReady(bool(depth_id), committed, current.valid, previous.valid,
+                                          pass_has_camera, pass_camera.valid);
     }
     [[nodiscard]] bool CameraCut() const noexcept { return cut; }
     [[nodiscard]] VideoCore::ImageId Depth() const noexcept {

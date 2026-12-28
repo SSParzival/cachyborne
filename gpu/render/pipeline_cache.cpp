@@ -34,6 +34,7 @@ extern char** environ;
 
 #include "bbport_sections.h"
 #include "bbport_toggles.h"
+#include "shim/bbport_threads.h"
 #include "buffers/buffer_cache.h"
 #include "common/hash.h"
 #include "common/scope_exit.h"
@@ -193,7 +194,7 @@ PipelineCompiler& PipelineCache::Compiler() {
         const char* env = bb_env("BB_ASYNC_PIPELINE_THREADS");
         const u32 threads =
             std::max(env && *env ? u32(std::strtoul(env, nullptr, 10))
-                                 : std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u),
+                                 : std::clamp(BbThreads::Available() / 4, 1u, 4u),
                      1u);
         compiler = std::make_unique<PipelineCompiler>(threads);
         std::printf("GPU: new pipelines of passes drawn every frame compile on %u threads "

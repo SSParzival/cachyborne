@@ -118,6 +118,12 @@ static void sample_host(PadData *d) {
                         ((captured && (mouse_dx*mouse_dx+mouse_dy*mouse_dy>9.0 || wheel_up || wheel_down)) ||
                          (mouse_buttons!=0));
     for (int i=0;i<IN_COUNT && !keyboard_active;++i) keyboard_active=key_down(k,i);
+    if (pad_active) {
+        input_is_kb_mouse=0;
+        last_pad_input_us=d->timestamp;
+    } else if (keyboard_active) {
+        input_is_kb_mouse=1;
+    }
     prompt_note(g,pad_active,keyboard_active);
     apply_keyboard(d,k); /* the bound mouse buttons too */
     video_skip(d,k);

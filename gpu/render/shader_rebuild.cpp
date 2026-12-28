@@ -10,6 +10,7 @@
 // start, not in the middle of a fight.
 #include "render/shader_rebuild.h"
 #include "shim/bb_env.h"
+#include "shim/bbport_threads.h"
 
 #include <algorithm>
 #include <thread>
@@ -773,7 +774,8 @@ int ImportRecipes(const char* cache_dir, const char* pack, const char* game_dir,
         }
 #endif
         fs::create_directories(work, ec);
-        const u32 jobs = std::max(2u, std::thread::hardware_concurrency() / 2);
+        // Respect process affinity and cap at 8 workers (the hybrid E-core cluster).
+        const u32 jobs = std::clamp(BbThreads::Available() / 2, 1u, 8u);
         std::printf("Shader recipes: the previous build's cache (%s) added to the pack first\n",
                     previous.string().c_str());
         const int merge = MergeMetas(cache_dir, pack, game_dir, previous.string().c_str(),

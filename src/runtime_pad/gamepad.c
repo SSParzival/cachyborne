@@ -45,7 +45,7 @@ static SDL_Gamepad *current_gamepad(void) {
     if (!sdl_ready) sdl_ready = SDL_WasInit(SDL_INIT_GAMEPAD) ? 1 : SDL_InitSubSystem(SDL_INIT_GAMEPAD) ? 1 : -1;
     if (sdl_ready<0) return NULL;
     test_vpad_attach();
-    if (gamepad && !SDL_GamepadConnected(gamepad)) { SDL_CloseGamepad(gamepad); gamepad=NULL; }
+    if (gamepad && !SDL_GamepadConnected(gamepad)) { SDL_CloseGamepad(gamepad); gamepad=NULL; pad_rumbling=0; }
     const char *want=preferred_gamepad();
     const uint64_t now=now_us();
     if ((!gamepad || (want && !on_preferred)) && (!last_scan || now-last_scan>=1000000)) {
@@ -66,6 +66,7 @@ static SDL_Gamepad *current_gamepad(void) {
         if (pick>=0 && (!gamepad || SDL_GetGamepadID(gamepad)!=ids[pick])) {
             if (gamepad) SDL_CloseGamepad(gamepad);
             gamepad=SDL_OpenGamepad(ids[pick]);
+            pad_rumbling=0;
             cal_reset(); /* a new pad has its own neutral */
             on_preferred=want && gamepad && is_preferred(ids[pick],want);
             if (gamepad) {

@@ -103,7 +103,7 @@ void TextureCache::ProcessDownloadImages() {
     download_images.clear();
 }
 
-void TextureCache::DownloadImageMemory(ImageId image_id, bool sync) {
+void TextureCache::DownloadImageMemory(ImageId image_id, bool sync, bool wait_in_place) {
     Image& image = slot_images[image_id];
     if (False(image.flags & ImageFlagBits::GpuModified)) {
         return;
@@ -137,6 +137,12 @@ void TextureCache::DownloadImageMemory(ImageId image_id, bool sync) {
                 const auto copies = plan.Copies(offset, true);
                 runtime.DownloadImage(&image, arena, copies);
                 if (buffer_cache.IsInPlace(plan.guest_address, plan.guest_size)) {
+                    // When evicting an image under VRAM pressure (wait_in_place), complete the
+                    // GPU copy before FreeImage() untracks the guest pages so in-flight writes
+                    // cannot land over newly reused guest memory or leave a partial write-back.
+                    if (wait_in_place) {
+                        scheduler.Finish();
+                    }
                     return;
                 }
             }
@@ -369,8 +375,9 @@ void TextureCache::GarbageCollectImages() {
         --deletions;
         if (write_back && !GuestMemoryReused(image)) {
             // Synchronously, while the image still watches its pages: a deferred write-back
-            // landed after they were given up, over whatever the game stored there meanwhile.
-            DownloadImageMemory(image_id, true);
+            // (including Linux dma-buf in-place copies) must finish before FreeImage() releases
+            // page tracking, or it can land over whatever the game stores there meanwhile.
+            DownloadImageMemory(image_id, true, true);
             ++gc_downloads;
         }
         ++gc_evictions;

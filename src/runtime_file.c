@@ -74,25 +74,20 @@ static void remove_stale_temps(const char *dir,int depth) {
 
 int runtime_file_mount(const char *guest,const char *host) {
     if (!guest || !host || strlen(guest)>=64 || strlen(host)>=512) return -1;
-    /* Clean stale save temp files before publishing a new /savedata mount so a concurrent
-     * do_open() cannot create an unregistered .bbtmp that remove_stale_temps() would unlink. */
-    if (save_path(guest)) {
-        pthread_rwlock_rdlock(&mounts_lock);
-        int exists=0;
-        for (size_t i=0;i<mount_count;++i) if (!strcmp(mounts[i].guest,guest)) { exists=1; break; }
-        pthread_rwlock_unlock(&mounts_lock);
-        if (!exists) {
-            pthread_mutex_lock(&lock);
-            remove_stale_temps(host,0);
-            pthread_mutex_unlock(&lock);
-        }
-    }
     pthread_rwlock_wrlock(&mounts_lock);
     for (size_t i=0;i<mount_count;++i) if (!strcmp(mounts[i].guest,guest)) {
         snprintf(mounts[i].host,sizeof(mounts[i].host),"%s",host);
         pthread_rwlock_unlock(&mounts_lock); return 0;
     }
     if (mount_count==MAX_MOUNTS) { pthread_rwlock_unlock(&mounts_lock); return -1; }
+    /* Clean stale save temp files under mounts_lock before publishing a new /savedata mount so
+     * neither a concurrent double-mount nor a concurrent do_open() can race with cleanup.
+     * Lock order is strictly mounts_lock -> lock (no caller acquires mounts_lock under lock). */
+    if (save_path(guest)) {
+        pthread_mutex_lock(&lock);
+        remove_stale_temps(host,0);
+        pthread_mutex_unlock(&lock);
+    }
     snprintf(mounts[mount_count].guest,64,"%s",guest);
     snprintf(mounts[mount_count].host,512,"%s",host);
     ++mount_count;

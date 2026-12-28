@@ -27,10 +27,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "../../src/cachy_affinity.h"
 extern char** environ;
 #endif
 
@@ -156,8 +158,17 @@ void PipelineCache::StartShaderImport() {
         }
     }
 #else
-    if (posix_spawn(&import->pid, "/proc/self/exe", nullptr, nullptr, const_cast<char**>(argv),
-                    env.data()) != 0) {
+    // Spawn the background shader-recipe importer on the E-core mask so it (and its MergeMetas
+    // children) do not inherit the main/GPU thread's P-core affinity.
+    cpu_set_t saved_mask;
+    const bool restore_mask = sched_getaffinity(0, sizeof(saved_mask), &saved_mask) == 0;
+    cachy_pin_thread(pthread_self(), "bb:ShaderImport");
+    const int spawn_err = posix_spawn(&import->pid, "/proc/self/exe", nullptr, nullptr,
+                                      const_cast<char**>(argv), env.data());
+    if (restore_mask) {
+        sched_setaffinity(0, sizeof(saved_mask), &saved_mask);
+    }
+    if (spawn_err != 0) {
         import->done = true;
         return;
     }

@@ -340,7 +340,7 @@ private:
     }
 
     // Memory (texture_cache_memory.cpp).
-    void DownloadImageMemory(ImageId image_id, bool sync);
+    void DownloadImageMemory(ImageId image_id, bool sync, bool wait_in_place = false);
     void GarbageCollectImages();
     void GarbageCollectSamplers();
     /// The collector's marks from `budget` (0: the startup budget).
