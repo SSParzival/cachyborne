@@ -50,6 +50,12 @@ void BlobStore::Open() {
           Common::ElfInfo::Instance().GameSerial();
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
+    // Clean orphaned regular .tmp files left behind by an earlier crash or hard kill.
+    for (const auto& entry : std::filesystem::directory_iterator{dir, ec}) {
+        if (entry.path().extension() == ".tmp" && entry.is_regular_file(ec)) {
+            std::filesystem::remove(entry.path(), ec);
+        }
+    }
     submitted = completed = first_failed = 0;
     writer = std::jthread([this](std::stop_token stop) { Writer(stop); });
     opened = true;
@@ -188,10 +194,14 @@ void BlobStore::ReadAhead() {
             bytes.fetch_add(size, std::memory_order_relaxed);
         }
     };
-    const u32 threads = u32(std::clamp<size_t>(files.size() / 64, 1, 16));
+    // Cap startup read-ahead workers to 8 (matching the E-core cluster) and pin them as PipeCacheIO.
+    const u32 threads = u32(std::clamp<size_t>(files.size() / 64, 1, 8));
     std::vector<std::jthread> pool;
     for (u32 t = 1; t < threads; ++t) {
-        pool.emplace_back(worker);
+        pool.emplace_back([&] {
+            Common::SetCurrentThreadName("bb:PipeCacheIO");
+            worker();
+        });
     }
     worker();
     pool.clear();

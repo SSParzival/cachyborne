@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "render/latency.h"
+#include "render/blob_store.h"
 #include "bbport_affinity.h"
 #include "shim/bb_env.h"
 #include "bbport_write_log.h"
@@ -72,6 +73,8 @@ void runtime_memory_set_gpu_hooks(RuntimeGpuRange map, RuntimeGpuRange unmap, Ru
 void runtime_memory_set_note_write_hook(RuntimeGpuRange note);
 void runtime_memory_set_cpu_write_hook(RuntimeGpuRange hook);
 void runtime_memory_set_host_only_allocations(uint64_t mask);
+int runtime_shutdown_requested(void);
+int runtime_wait_saves_for_shutdown(uint32_t timeout_ms);
 }
 
 Frontend::WindowSDL* g_window = nullptr;
@@ -324,10 +327,16 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
             g_window_ready = true;
         }
         g_window_cv.notify_all();
-        while (window->PollEvents()) {
+        while (!runtime_shutdown_requested() && window->PollEvents()) {
             SDL_Delay(2);
         }
-        LOG_INFO(Frontend, "Window closed by user");
+        const bool external = runtime_shutdown_requested() != 0;
+        LOG_INFO(Frontend, "{}", external ? "External termination requested; draining saves and shader cache"
+                                          : "Window closed by user; draining saves and shader cache");
+        if (!runtime_wait_saves_for_shutdown(5000)) {
+            LOG_WARNING(Frontend, "Active save did not unmount within 5 s before exit");
+        }
+        BbCache::BlobStore::Instance().Flush();
         std::fflush(stdout);
         std::_Exit(0);
     });

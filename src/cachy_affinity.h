@@ -33,12 +33,14 @@ static inline int cachy_parse_cpus(const char *text, cpu_set_t *mask) {
     return 0;
 }
 /* Mesa util_queue names are process:queueN (u_queue.c). Match complete queue
- * suffixes, not incidental words in a guest thread's name. */
+ * suffixes, not incidental words in a guest thread's name. Includes RADV's
+ * low-priority shader compilation queue (shloN) alongside shN and disk$N. */
 static inline int cachy_mesa_worker(const char *name) {
     if (!name) return 0;
     const char *queue = strrchr(name, ':');
     queue = queue ? queue + 1 : name;
     if (!strncmp(queue, "disk$", 5)) queue += 5;
+    else if (!strncmp(queue, "shlo", 4)) queue += 4;
     else if (!strncmp(queue, "sh", 2)) queue += 2;
     else return 0;
     if (!*queue) return 0;
@@ -48,10 +50,13 @@ static inline int cachy_mesa_worker(const char *name) {
 static inline int cachy_select_cpus(const char *name, cpu_set_t *selected) {
     const char *enabled = getenv("BB_CPU_PINNING");
     if (!enabled || strcmp(enabled, "1") || !cachy_allowed_valid) return 0;
-    /* Explicit known worker roles; unknown guest threads stay on the P cores. */
+    /* Explicit known worker roles; unknown guest threads and all audio stay on P cores. */
     int audio = name && (strcasestr(name, "audio") || strcasestr(name, "fmod"));
     int background = !audio && name && (strstr(name, "ShaderCompile") || strstr(name, "ShaderImport") || strstr(name, "ShaderRebuild") || strstr(name, "PipeCacheIO") ||
         strstr(name, "AssetWorker") || strstr(name, "Decompress") || strstr(name, "FsrBuild") ||
+        strstr(name, "bb:Affinity") || strstr(name, "bb:StallWatch") || strstr(name, "bb:MemAhead") ||
+        strstr(name, "ImageSpares") || strstr(name, "bbFreeCheck") ||
+        strstr(name, "ShadNet:") || strstr(name, "Matching2:") ||
         cachy_mesa_worker(name));
     const char *cpus = getenv(background ? "BB_E_CPUS" : "BB_P_CPUS");
     cpu_set_t requested;

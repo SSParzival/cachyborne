@@ -323,7 +323,7 @@ public:
         used = 0;
     }
 
-    Allocation Prepare(const Draw& draw, Anchor anchor = {}) {
+    Allocation Prepare(const Draw& draw, Anchor anchor = {}, bool high_priority = true) {
         ++stats.draws;
         Key key{draw, 0};
         key.occurrence = occurrences[key]++;
@@ -346,7 +346,10 @@ public:
         } else {
             ++stats.unmatched;
         }
-        if (count <= capacity - used) {
+        // Reserve the top quarter of vertex history for character skeletons so foliage/prop floods
+        // cannot starve character motion vectors under temporal upscaling / frame generation.
+        const uint32_t limit = high_priority ? capacity : (capacity - capacity / 4);
+        if (used <= limit && count <= limit - used) {
             result.store = 1 + uint32_t(frame & 1) * capacity + used;
             used += uint32_t(count);
             current.emplace(key, {result.store, anchor});

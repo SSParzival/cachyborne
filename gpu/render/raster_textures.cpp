@@ -72,6 +72,11 @@ bool Rasterizer::TransitSampled(VideoCore::Image& image,
                                vk::PipelineStageFlagBits2::eAllCommands,
                                vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
     }
+    const VideoCore::SubresourceRange range =
+        VideoCore::ClampSubresourceRange(desc.view_info.range, image.info.resources);
+    if (range.extent.levels == 0 || range.extent.layers == 0) {
+        return false;
+    }
     // The native image as it is (SceneTargets::sampled_access).
     scene_targets->sampled_access = true;
     bool result;
@@ -79,13 +84,13 @@ bool Rasterizer::TransitSampled(VideoCore::Image& image,
         result = runtime.Transit(&image, vk::ImageLayout::eGeneral,
                                  vk::PipelineStageFlagBits2::eAllCommands,
                                  vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
-                                 desc.view_info.range);
+                                 range);
     } else {
         result = runtime.Transit(&image,
                                  image.info.props.is_depth ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
                                                            : vk::ImageLayout::eShaderReadOnlyOptimal,
                                  vk::PipelineStageFlagBits2::eAllCommands,
-                                 vk::AccessFlagBits2::eShaderRead, desc.view_info.range);
+                                 vk::AccessFlagBits2::eShaderRead, range);
     }
     scene_targets->sampled_access = false;
     return result;

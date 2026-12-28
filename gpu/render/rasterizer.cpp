@@ -368,26 +368,29 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     } after_display_pass;
     // bbport: the pass copying a finished frame to a display buffer; the previous draw's
-    // target is that frame.
-    if (camera_motion->Enabled() && regs.color_buffers[0] &&
+    // target is that frame. Frame counting (NoteFrameStart) runs even when BB_UPSCALER=none so
+    // per-frame VRAM promotion and upload budgets stay active.
+    if (regs.color_buffers[0] &&
         FrameCapture::IsDisplayBuffer(regs.color_buffers[0].Address())) {
-        after_display_pass.self = this;
         scene_started = false;
         DumpTracedInputs();
         DumpPassImages('p');
-        upscaler->OnDisplayPassStart(regs.color_buffers[0].Address());
-        vbao->OnDisplayPass(cb_descs[0].first);
-        camera_motion->OnDisplayPass(cb_descs[0].first);
-        if (upscaler->OnFrameStart()) {
-            object_motion->InvalidateHistory();
-            camera_motion->InvalidateHistory();
+        if (camera_motion->Enabled()) {
+            after_display_pass.self = this;
+            upscaler->OnDisplayPassStart(regs.color_buffers[0].Address());
+            vbao->OnDisplayPass(cb_descs[0].first);
+            camera_motion->OnDisplayPass(cb_descs[0].first);
+            if (upscaler->OnFrameStart()) {
+                object_motion->InvalidateHistory();
+                camera_motion->InvalidateHistory();
+            }
+            camera_motion->SetJitter(upscaler->Jitter());
+            object_motion->OnFrameStart();
+            static const char* scene_debug = bb_env("BB_SCENE_DEBUG");
+            scene_debug_frame = scene_debug && std::remove(scene_debug) == 0;
+            scene_targets->debug = scene_debug_frame;
         }
-        camera_motion->SetJitter(upscaler->Jitter());
-        object_motion->OnFrameStart();
         NoteFrameStart();
-        static const char* scene_debug = bb_env("BB_SCENE_DEBUG");
-        scene_debug_frame = scene_debug && std::remove(scene_debug) == 0;
-        scene_targets->debug = scene_debug_frame;
     }
     // BB_SKIP_PS=hash[,hash...] (diagnostics): draws with these pixel shaders are left out.
     static const std::vector<u64> skipped_ps = [] {
@@ -569,6 +572,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         // every draw anchors its object by the first bone's translation (Motion::Draw, Anchor).
         const u32 instances = regs.num_instances.NumInstances();
         bool gated = !all_motion;
+        bool has_skeleton = false;
         u64 palette = 0, instance_data = 0;
         Motion::Anchor anchor{};
         {
@@ -597,6 +601,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                                                      instance_data | 1);
             }
             if (role == Motion::BufferRole::Skeleton) {
+                has_skeleton = true;
                 gated = false;
             } else if (gated) {
                 palette = XXH3_64bits_withSeed(data, size, palette);
@@ -673,7 +678,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                 .instances = instances,
                 .first_instance = first_instance,
                 .vertices = range,
-            }, anchor);
+            }, anchor, has_skeleton);
         }
     }
     // BB_TRACE_SHADER with BB_GPU_PROFILE: a mark before the traced vertex shader's draws too.

@@ -7,6 +7,7 @@
  * encode 40-bit addresses, so host-default 0x7f... addresses would not fit. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "cachy_affinity.h"
 #include "../gpu/shim/bb_env.h"
 #include <stdio.h>
 #include <stdlib.h>

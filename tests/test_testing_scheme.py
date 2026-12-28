@@ -1,0 +1,62 @@
+"""Regression tests for the repository's pinned testing scheme and optimization contracts."""
+
+import configparser
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class TestingSchemeTests(unittest.TestCase):
+    def test_pytest_ini_pins_collection_to_tests_and_excludes_build_trees(self):
+        cfg_path = ROOT / "pytest.ini"
+        self.assertTrue(cfg_path.is_file(), "pytest.ini must be pinned in the repo root")
+        parser = configparser.ConfigParser()
+        parser.read(cfg_path, encoding="utf-8")
+        self.assertIn("pytest", parser)
+        self.assertEqual(parser["pytest"].get("testpaths"), "tests")
+        excluded = set(parser["pytest"].get("norecursedirs", "").split())
+        for folder in ("out", "local", "CUSA03173", "third_party", "gpu/third_party"):
+            self.assertIn(folder, excluded)
+
+    def test_check_all_script_supports_tiered_modes_and_valid_syntax(self):
+        script = ROOT / "scripts" / "check-all.sh"
+        res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        help_res = subprocess.run(["bash", str(script), "--help"], capture_output=True, text=True)
+        self.assertEqual(help_res.returncode, 0, help_res.stderr)
+        for token in ("--fast", "--native", "--full", "pytest -v"):
+            self.assertIn(token, help_res.stdout)
+        bad_res = subprocess.run(["bash", str(script), "--bogus"], capture_output=True, text=True)
+        self.assertEqual(bad_res.returncode, 2)
+
+    def test_cmake_registers_new_regression_targets_and_plugin_host_skip_code(self):
+        cmake = (ROOT / "gpu" / "CMakeLists.txt").read_text(encoding="utf-8")
+        for target in ("subresource-clamp-test", "anti-lag-guard-test"):
+            self.assertIn(f"add_executable({target}", cmake)
+            self.assertIn(target, cmake.split("list(APPEND CACHYBORNE_TEST_TARGETS")[-1])
+        self.assertIn("set_tests_properties(plugin-host-test PROPERTIES SKIP_RETURN_CODE 77)", cmake)
+
+    def test_build_script_runs_heap_commit_leak_test(self):
+        build_sh = (ROOT / "build.sh").read_text(encoding="utf-8")
+        self.assertIn("tests/test_heap_commit_leak.c", build_sh)
+        self.assertIn("out/heap-commit-leak-test", build_sh)
+
+    def test_optimization_roadmap_doc_present_and_structured(self):
+        doc = ROOT / "docs" / "OPTIMIZATION_ROADMAP_2026.md"
+        self.assertTrue(doc.is_file())
+        text = doc.read_text(encoding="utf-8")
+        for heading in (
+            "i5-14600KF",
+            "RX 9070 XT",
+            "bbhost",
+            "LanternEngine",
+            "pytest -v",
+            "Pendientes",
+        ):
+            self.assertIn(heading, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

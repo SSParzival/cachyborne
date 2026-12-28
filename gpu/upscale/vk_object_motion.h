@@ -31,7 +31,7 @@ public:
     }
 
     using DrawInfo = Motion::Draw;
-    u32 PrepareDraw(const DrawInfo& draw, Motion::Anchor anchor = {});
+    u32 PrepareDraw(const DrawInfo& draw, Motion::Anchor anchor = {}, bool high_priority = true);
     /// Small skeletons: whether the bone palette changed (Motion::History::Moving).
     bool Moving(const Motion::History::GateKey& key, u64 palette, Motion::Anchor anchor = {}) {
         return history.Moving(key, palette, anchor);

@@ -10,6 +10,7 @@
 #include <inttypes.h>
 #include <cpuid.h>
 #include "runtime.h"
+#include "runtime_quit.h"
 #include "runtime_trophy.h"
 #include "gpu/bbgpu.h"
 #include "runtime_plugin_hle.h"
@@ -46,7 +47,7 @@ typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, 
 static LinkedModule modules[16];
 static uint64_t module_count;
 static int entered_game;
-static int gpu_enabled;
+static volatile sig_atomic_t gpu_enabled;
 int vulkan_smoke(void);
 
 static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
@@ -333,6 +334,13 @@ static void fault(int sig, siginfo_t *info, void *context) {
 }
 static uintptr_t exe_base;
 #ifndef _WIN32
+/* External termination (SIGTERM/SIGHUP): signal the window loop to wait briefly
+ * for active saves and flush compiled shaders before exiting; a second signal
+ * exits immediately. Pre-window startup / cpu-only exits immediately. */
+static void graceful_shutdown_signal(int sig) {
+    if (!gpu_enabled || runtime_shutdown_requested()) _exit(128 + sig);
+    runtime_request_shutdown();
+}
 /* Watchdog: dump RIP and the rbp frame chain of every thread (guest offsets
  * when inside the image). Reads use process_vm_readv so bad frames cannot fault. */
 static void write_hex(char *out, uint64_t v) {
@@ -623,6 +631,10 @@ int main(int argc, char **argv) {
     sigemptyset(&dump.sa_mask); sigaction(SIGUSR2, &dump, NULL);
     struct sigaction alarm_action = {0}; alarm_action.sa_sigaction = watchdog; alarm_action.sa_flags = SA_SIGINFO;
     sigemptyset(&alarm_action.sa_mask); sigaction(SIGALRM, &alarm_action, NULL);
+    struct sigaction term_action = {0}; term_action.sa_handler = graceful_shutdown_signal;
+    sigemptyset(&term_action.sa_mask);
+    sigaction(SIGTERM, &term_action, NULL);
+    sigaction(SIGHUP, &term_action, NULL);
     alarm(timeout_seconds); /* 0 disables the watchdog */
 #endif
     FILE *f = fopen(argv[1], "rb");

@@ -48,6 +48,7 @@ static Mount mounts[MAX_MOUNTS];
 static size_t mount_count, opens, reads, writes, missing;
 static uint64_t bytes_read;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_rwlock_t mounts_lock=PTHREAD_RWLOCK_INITIALIZER;
 
 static int save_path(const char *p) { return p && !strncmp(p,"/savedata",9); }
 static int temp_name(const char *name) {
@@ -72,25 +73,29 @@ static void remove_stale_temps(const char *dir,int depth) {
 }
 
 int runtime_file_mount(const char *guest,const char *host) {
-    pthread_mutex_lock(&lock);
+    pthread_rwlock_wrlock(&mounts_lock);
     for (size_t i=0;i<mount_count;++i) if (!strcmp(mounts[i].guest,guest)) {
         snprintf(mounts[i].host,sizeof(mounts[i].host),"%s",host);
-        pthread_mutex_unlock(&lock); return 0;
+        pthread_rwlock_unlock(&mounts_lock); return 0;
     }
-    if (mount_count==MAX_MOUNTS || strlen(guest)>=64 || strlen(host)>=512) { pthread_mutex_unlock(&lock); return -1; }
+    if (mount_count==MAX_MOUNTS || strlen(guest)>=64 || strlen(host)>=512) { pthread_rwlock_unlock(&mounts_lock); return -1; }
     snprintf(mounts[mount_count].guest,64,"%s",guest);
     snprintf(mounts[mount_count].host,512,"%s",host);
     ++mount_count;
-    if (save_path(guest)) remove_stale_temps(host,0);
-    pthread_mutex_unlock(&lock);
+    pthread_rwlock_unlock(&mounts_lock);
+    if (save_path(guest)) {
+        pthread_mutex_lock(&lock);
+        remove_stale_temps(host,0);
+        pthread_mutex_unlock(&lock);
+    }
     return 0;
 }
 void runtime_file_unmount(const char *guest) {
-    pthread_mutex_lock(&lock);
+    pthread_rwlock_wrlock(&mounts_lock);
     for (size_t i=0;i<mount_count;++i) if (!strcmp(mounts[i].guest,guest)) {
         mounts[i]=mounts[--mount_count]; break;
     }
-    pthread_mutex_unlock(&lock);
+    pthread_rwlock_unlock(&mounts_lock);
 }
 static char user_root[512]="user";
 const char *runtime_file_user_dir(void) { return user_root; }
@@ -184,7 +189,7 @@ static int translate(const char *guest,char *out,size_t size) {
     if (length<0 || (size_t)length>=sizeof(buffer)) return ENAMETOOLONG;
     for (const char *p=buffer;(p=strstr(p,".."));p+=2)
         if ((p==buffer || p[-1]=='/') && (p[2]==0 || p[2]=='/')) return EACCES;
-    pthread_mutex_lock(&lock);
+    pthread_rwlock_rdlock(&mounts_lock);
     size_t best=0; const Mount *m=NULL;
     for (size_t i=0;i<mount_count;++i) {
         size_t n=strlen(mounts[i].guest);
@@ -193,7 +198,7 @@ static int translate(const char *guest,char *out,size_t size) {
     int result=0;
     if (!m) result=ENOENT;
     else if ((size_t)snprintf(out,size,"%s%s",m->host,buffer+best)>=size) result=ENAMETOOLONG;
-    pthread_mutex_unlock(&lock);
+    pthread_rwlock_unlock(&mounts_lock);
     if (!result) redirect_text(buffer,out,size);
     /* Only retail sound banks: leave saves, message archives and unknown suffixes alone. */
     if (!result && (!strncmp(buffer,"/app0/dvdroot_ps4/sound/",24) ||

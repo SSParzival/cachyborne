@@ -83,7 +83,8 @@ void LowLatency::ApplySettings() {
         // Off while generated frames are shown: Mesa's layer (26.2) takes a frame slot at every present and
         // frees them only at the input stage, once per game frame; two presents a frame fill its
         // ring and it crashes on the null slot (anti_lag_QueuePresentKHR, signal 11).
-        const int on = mode != 0 && !generated_presents.load(std::memory_order_relaxed);
+        const int on = mode != 0 && !generated_presents.load(std::memory_order_relaxed) &&
+                       !anti_lag_stalled.load(std::memory_order_relaxed);
         if (anti_lag_mode.exchange(on, std::memory_order_relaxed) == on) {
             return;
         }
@@ -130,7 +131,20 @@ void LowLatency::AntiLagStage(vk::AntiLagStageAMD stage, u64 id) {
     const auto start = std::chrono::steady_clock::now();
     device.antiLagUpdateAMD(data);
     const auto now = std::chrono::steady_clock::now();
-    slept_ns += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count());
+    const u64 elapsed_ns =
+        u64(std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count());
+    if (anti_lag_guard.ObserveSleepNs(elapsed_ns)) {
+        if (!anti_lag_stalled.exchange(true, std::memory_order_relaxed)) {
+            anti_lag_mode.store(0, std::memory_order_relaxed);
+            const vk::AntiLagDataAMD off{.mode = vk::AntiLagModeAMD::eOff};
+            device.antiLagUpdateAMD(off);
+            std::printf("Low latency: AMD Anti-Lag 2 slept %.1f ms %u frames in a row; disabled "
+                        "until next start\n",
+                        elapsed_ns / 1e6, anti_lag_guard.max_consecutive);
+        }
+        return;
+    }
+    slept_ns += elapsed_ns;
     ++slept_frames;
     if (now - slept_report >= std::chrono::seconds(10)) {
         if (slept_report != std::chrono::steady_clock::time_point{}) {

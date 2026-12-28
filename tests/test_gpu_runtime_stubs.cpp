@@ -86,4 +86,6 @@ void runtime_memory_discard_direct(uint64_t phys, uint64_t size) {
 const char* runtime_file_user_dir() { return ""; }
 int runtime_savedata_active_slot(char*, size_t) { return -1; }
 int runtime_pad_steam_only() { return 0; }
+int runtime_shutdown_requested() { return 0; }
+int runtime_wait_saves_for_shutdown(uint32_t) { return 1; }
 }

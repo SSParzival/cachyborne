@@ -464,6 +464,12 @@ void Image::GetBarriers(Barriers& out, vk::ImageLayout dst_layout, vk::AccessFla
                         vk::PipelineStageFlags2 dst_stage, std::optional<SubresourceRange> range) {
     auto& whole = backing->state;
     auto& parts = backing->subresource_states;
+    if (range) {
+        *range = ClampSubresourceRange(*range, info.resources);
+        if (range->extent.levels == 0 || range->extent.layers == 0) {
+            return;
+        }
+    }
     const bool partial = range && (range->base != SubresourceBase{} ||
                                    range->extent != info.resources);
     const State target{dst_stage, dst_mask, dst_layout};

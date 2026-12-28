@@ -197,5 +197,33 @@ int main() {
     assert(JitterPhases(960, 1920) == 32);
     assert(JitterPhases(640, 1920) == 72);
     assert(JitterPhases(0, 1920) == 8);
-    std::puts("Motion history: PASS (ranges, restart, offsets, matching, instances, anchors, capacity, gating, index cache, jitter)");
+
+    // Character priority reservation: low-priority props/foliage cannot consume the top 25%
+    // reserved for high-priority skeletons.
+    {
+        History prio(100);
+        prio.NextFrame();
+        Draw prop{.shader = 10, .geometry = 20, .indices = 30, .topology = 1,
+                  .index_count = 25, .instances = 1, .first_instance = 0,
+                  .vertices = {0, 25}};
+        Draw boss{.shader = 11, .geometry = 21, .indices = 31, .topology = 2,
+                  .index_count = 25, .instances = 1, .first_instance = 0,
+                  .vertices = {0, 25}};
+        // Low-priority draws fill up to 75 vertices (75% of 100).
+        assert(prio.Prepare(prop, {}, false).store != 0);
+        assert(prio.Prepare(prop, {}, false).store != 0);
+        assert(prio.Prepare(prop, {}, false).store != 0);
+        assert(prio.Used() == 75);
+        // Fourth low-priority draw is refused so the 25-vertex tail stays reserved for characters.
+        assert(prio.Prepare(prop, {}, false).store == 0);
+        assert(prio.stats.exhausted == 1);
+        // High-priority skeleton claims the reserved 25-vertex tail and carries history next frame.
+        const auto boss_a = prio.Prepare(boss, {}, true);
+        assert(boss_a.store != 0 && prio.Used() == 100);
+        prio.NextFrame();
+        const auto boss_b = prio.Prepare(boss, {}, true);
+        assert(boss_b.load == boss_a.store && boss_b.store != 0);
+    }
+
+    std::puts("Motion history: PASS (ranges, restart, offsets, matching, instances, anchors, capacity, priority, gating, index cache, jitter)");
 }

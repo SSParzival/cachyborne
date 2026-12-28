@@ -113,6 +113,8 @@ if [[ ${1:-} == --test ]]; then
     out/content-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -Wall -Wextra -Werror -pthread -I. tests/test_cachy_affinity.c -o out/cachy-affinity-test
     out/cachy-affinity-test
+    "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_heap_commit_leak.c -o out/heap-commit-leak-test
+    out/heap-commit-leak-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread -Isrc tests/test_trophy.c src/runtime_trophy.c -o out/trophy-test
     out/trophy-test out/trophy_test_tmp
 fi

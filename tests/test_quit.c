@@ -67,5 +67,14 @@ int main(void) {
     assert(!pthread_create(&b,NULL,notify,NULL));
     pthread_join(a,NULL);pthread_join(b,NULL);
     assert(atomic_load(&pushed)==4);
-    puts("PASS: confirmed-only exit, title/save ordering, all mounts, expiry, cancellation, failed event retry and concurrent notifications");
+    /* External shutdown request and bounded save drain. */
+    assert(!runtime_shutdown_requested());
+    runtime_request_shutdown();
+    assert(runtime_shutdown_requested());
+    atomic_store(&mounts,0);
+    assert(runtime_wait_saves_for_shutdown(100)==1);
+    atomic_store(&mounts,1);
+    assert(runtime_wait_saves_for_shutdown(0)==0);
+    atomic_store(&mounts,0);
+    puts("PASS: confirmed-only exit, title/save ordering, all mounts, expiry, cancellation, failed event retry, concurrent notifications and external shutdown drain");
 }

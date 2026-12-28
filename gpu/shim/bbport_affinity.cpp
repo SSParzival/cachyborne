@@ -25,6 +25,8 @@
 #include <thread>
 #include <vector>
 
+#include <dirent.h>
+#include <fcntl.h>
 #include <sched.h>
 #include <unistd.h>
 
@@ -45,24 +47,43 @@ constexpr const char* StageThreads[] = {"bb:GpuComm", "bb:DrawRec"};
 // library queues are reconciled here without changing unrelated guest threads.
 void KeepHybrid() {
     Common::SetCurrentThreadName("bb:Affinity");
+    BbThreads::MakeBackground();
     for (;;) {
-        std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator{"/proc/self/task", ec}) {
-            const pid_t tid = pid_t(std::strtol(entry.path().filename().c_str(), nullptr, 10));
-            if (tid <= 0) continue;
-            std::string name;
-            std::getline(std::ifstream{entry.path() / "comm"}, name);
-            if (!cachy_mesa_worker(name.c_str()) &&
-                !strcasestr(name.c_str(), "audio") && !strcasestr(name.c_str(), "fmod")) {
-                continue;
+        if (DIR* tasks = opendir("/proc/self/task")) {
+            const int tasks_fd = dirfd(tasks);
+            for (struct dirent* entry = readdir(tasks); entry != nullptr; entry = readdir(tasks)) {
+                if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+                char* end = nullptr;
+                const pid_t tid = pid_t(std::strtol(entry->d_name, &end, 10));
+                if (tid <= 0 || !end || *end != '\0') continue;
+                char rel[32];
+                if (std::snprintf(rel, sizeof(rel), "%s/comm", entry->d_name) >= int(sizeof(rel))) {
+                    continue;
+                }
+                const int fd = openat(tasks_fd, rel, O_RDONLY | O_CLOEXEC);
+                if (fd < 0) continue;
+                char name[64];
+                const ssize_t n = read(fd, name, sizeof(name) - 1);
+                close(fd);
+                if (n <= 0) continue;
+                ssize_t len = n;
+                while (len > 0 && (name[len - 1] == '\n' || name[len - 1] == '\r')) {
+                    --len;
+                }
+                name[len] = '\0';
+                if (!cachy_mesa_worker(name) &&
+                    !strcasestr(name, "audio") && !strcasestr(name, "fmod")) {
+                    continue;
+                }
+                cpu_set_t wanted, current;
+                if (cachy_select_cpus(name, &wanted) &&
+                    sched_getaffinity(tid, sizeof(current), &current) == 0 &&
+                    !CPU_EQUAL(&current, &wanted)) {
+                    // ESRCH is normal when a short-lived worker exits during the scan.
+                    sched_setaffinity(tid, sizeof(wanted), &wanted);
+                }
             }
-            cpu_set_t wanted, current;
-            if (cachy_select_cpus(name.c_str(), &wanted) &&
-                sched_getaffinity(tid, sizeof(current), &current) == 0 &&
-                !CPU_EQUAL(&current, &wanted)) {
-                // ESRCH is normal when a short-lived worker exits during the scan.
-                sched_setaffinity(tid, sizeof(wanted), &wanted);
-            }
+            closedir(tasks);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }

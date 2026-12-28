@@ -25,6 +25,38 @@ namespace Vulkan {
 
 class Instance;
 
+/// Guards AMD Anti-Lag 2 against driver stalls (e.g. repeated >100 ms sleeps in
+/// vkAntiLagUpdateAMD). Trips permanently for the session once `max_consecutive` consecutive
+/// input sleeps reach `threshold_ns`; any healthy sleep resets the streak.
+struct AntiLagStallGuard {
+    static constexpr u64 DefaultThresholdNs = 100'000'000ull; // 100 ms
+    static constexpr u32 DefaultMaxConsecutive = 3;
+
+    u64 threshold_ns = DefaultThresholdNs;
+    u32 max_consecutive = DefaultMaxConsecutive;
+    u32 consecutive = 0;
+    bool tripped = false;
+
+    bool ObserveSleepNs(u64 elapsed_ns) noexcept {
+        if (tripped) {
+            return true;
+        }
+        if (elapsed_ns >= threshold_ns) {
+            if (++consecutive >= max_consecutive) {
+                tripped = true;
+                return true;
+            }
+        } else {
+            consecutive = 0;
+        }
+        return false;
+    }
+
+    [[nodiscard]] bool Tripped() const noexcept {
+        return tripped;
+    }
+};
+
 class LowLatency {
 public:
     static LowLatency& Get();
@@ -84,6 +116,8 @@ private:
     Backend backend = Backend::None;
     std::atomic<int> anti_lag_mode{-1}; ///< Anti-Lag 2: the mode given to the driver
     std::atomic<bool> generated_presents{false};
+    std::atomic<bool> anti_lag_stalled{false};
+    AntiLagStallGuard anti_lag_guard{};
     /// Anti-Lag 2's sleeps (the game's thread only): reported every 10 s.
     u64 slept_ns = 0, slept_frames = 0;
     std::chrono::steady_clock::time_point slept_report{};

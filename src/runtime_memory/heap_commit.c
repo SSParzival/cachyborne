@@ -19,6 +19,10 @@ static pthread_mutex_t ahead_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ahead_cond=PTHREAD_COND_INITIALIZER;
 static struct { int state; uint64_t phys, size; int fd; } ahead[AHEAD_SLOTS]; /* state: 0 free, 1 being made, 2 made */
 static void *ahead_main(void *arg) {
+#ifndef _WIN32
+    pthread_setname_np(pthread_self(), "bb:MemAhead");
+    cachy_pin_thread(pthread_self(), "bb:MemAhead");
+#endif
     const size_t slot=(size_t)(uintptr_t)arg;
     pthread_mutex_lock(&ahead_mutex);
     const uint64_t phys=ahead[slot].phys, size=ahead[slot].size;
@@ -90,19 +94,20 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
         /* Private regions: the allocation's region holds it all; the piece's pages get imported. */
         const Region *pr=region_at(phys,&next);
         if (!(deferred_end>deferred_phys) || phys<deferred_phys || phys+size>deferred_end || !pr ||
-            pr->fd!=CHUNK_PRIVATE || phys+size>pr->phys+pr->size) { write_unlock(); return -1; }
+            pr->fd!=CHUNK_PRIVATE || phys+size>pr->phys+pr->size) { write_unlock(); release_pre_chunks(); return -1; }
         const uintptr_t va=pr->va+(phys-pr->phys);
-        if (private_import(phys,size,(void *)va)) { write_unlock(); return -1; }
+        if (private_import(phys,size,(void *)va)) { write_unlock(); release_pre_chunks(); return -1; }
         queue_hook(HOOK_UNMAP,va,size);
         queue_hook(HOOK_MAP,va,size);
         write_unlock();
+        release_pre_chunks();
         flush_hooks();
         printf("Runtime: heap grown: direct memory %#" PRIx64 "+%" PRIu64 " MiB imported by the GPU (private)\n",phys,size>>20);
         return 0;
     }
     if (!(deferred_end>deferred_phys) || phys<deferred_phys || phys+size>deferred_end || !size ||
         size%PAGE || phys%PAGE || region_at(phys,&next) || next<phys+size || region_count==MAX_REGIONS) {
-        write_unlock(); return -1;
+        write_unlock(); release_pre_chunks(); return -1;
     }
     /* Pages the memfd allocated there (the reservation was touched after all): kept. */
     int touched=0;
@@ -113,7 +118,9 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
     unsigned char *saved=NULL;
     if (touched) {
         saved=malloc(size);
-        if (!saved || pread(pool_fd,saved,size,(off_t)phys)!=(ssize_t)size) { free(saved); write_unlock(); return -1; }
+        if (!saved || pread(pool_fd,saved,size,(off_t)phys)!=(ssize_t)size) {
+            free(saved); write_unlock(); release_pre_chunks(); return -1;
+        }
     }
     add_region(phys,size);
     const Region *r=region_at(phys,&next);
@@ -132,6 +139,7 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
         }
         const uint64_t t3=trap_now_ns();
         write_unlock();
+        release_pre_chunks();
         flush_hooks();
         const uint64_t t4=trap_now_ns();
         printf("Runtime: heap grown: direct memory %#" PRIx64 "+%" PRIu64 " MiB imported by the GPU "
@@ -141,7 +149,7 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
     }
     if (!r || r->fd<0) {
         /* No chunk (add_region left the range to the memfd): as it was. */
-        free(saved); write_unlock(); return -1;
+        free(saved); write_unlock(); release_pre_chunks(); return -1;
     }
     if (saved) { memcpy(backing_base+phys,saved,size); free(saved); }
     fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)phys,(off_t)size);

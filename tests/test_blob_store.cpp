@@ -163,5 +163,38 @@ int main() {
         assert(meta_out.empty()); // released after FinishPreload
         cached.Close();
     }
+
+    // Open() removes orphaned regular .tmp files from interrupted runs without touching directories
+    // or valid cache entries; multi-threaded ReadAhead handles >64 blobs cleanly.
+    {
+        BbCache::BlobStore cleanup;
+        cleanup.Open();
+        const auto orphan_file = cleanup.Directory() / "interrupted.spv.tmp";
+        const auto keep_dir = cleanup.Directory() / "keep_dir.tmp";
+        {
+            std::ofstream out(orphan_file, std::ios::binary);
+            out << "partial";
+        }
+        fs::create_directory(keep_dir);
+        for (int i = 0; i < 80; ++i) {
+            assert(cleanup.Save(BlobType::ShaderMeta, "many_" + std::to_string(i),
+                                std::vector<u8>{u8(i), u8(i ^ 0x55)}));
+        }
+        assert(cleanup.Flush());
+        cleanup.Close();
+
+        assert(fs::exists(orphan_file));
+        cleanup.Open();
+        assert(!fs::exists(orphan_file));
+        assert(fs::is_directory(keep_dir));
+        cleanup.ReadAhead();
+        for (int i = 0; i < 80; ++i) {
+            std::vector<u8> out;
+            cleanup.Load(BlobType::ShaderMeta, "many_" + std::to_string(i), out);
+            assert((out == std::vector<u8>{u8(i), u8(i ^ 0x55)}));
+        }
+        cleanup.FinishPreload();
+        cleanup.Close();
+    }
     fs::remove_all(root);
 }

@@ -104,9 +104,10 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     if (!info.is_storage) {
         usage.usage &= ~vk::ImageUsageFlagBits::eStorage;
     }
+    const SubresourceRange clamped = ClampViewSubresourceRange(info.range, image.info.resources);
     vk::ImageViewMinLodCreateInfoEXT min_lod{};
-    if (info.min_lod != 0 && instance.IsImageViewMinLodSupported()) {
-        const u32 last_level = info.range.base.level + info.range.extent.levels - 1;
+    if (info.min_lod != 0 && instance.IsImageViewMinLodSupported() && clamped.extent.levels > 0) {
+        const u32 last_level = clamped.base.level + clamped.extent.levels - 1;
         min_lod.minLod = std::min(float(info.min_lod) / 256.0f, float(last_level));
         usage.pNext = &min_lod;
     }
@@ -138,10 +139,10 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         .components = info.mapping,
         .subresourceRange{
             .aspectMask = aspect,
-            .baseMipLevel = info.range.base.level,
-            .levelCount = info.range.extent.levels,
-            .baseArrayLayer = info.range.base.layer,
-            .layerCount = info.range.extent.layers,
+            .baseMipLevel = clamped.base.level,
+            .levelCount = clamped.extent.levels,
+            .baseArrayLayer = clamped.base.layer,
+            .layerCount = clamped.extent.layers,
         },
     };
     auto [result, view] = instance.GetDevice().createImageViewUnique(create_info);

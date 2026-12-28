@@ -330,11 +330,12 @@ void ObjectMotion::OnFrameStart() {
     });
 }
 
-u32 ObjectMotion::PrepareDraw(const DrawInfo& draw, Motion::Anchor anchor) {
-    if (!enabled || BbToggle::Disabled(1u << 29) || params_used >= ParamsPerFrame) {
+u32 ObjectMotion::PrepareDraw(const DrawInfo& draw, Motion::Anchor anchor, bool high_priority) {
+    const u32 param_limit = high_priority ? ParamsPerFrame : (ParamsPerFrame - ParamsPerFrame / 4);
+    if (!enabled || BbToggle::Disabled(1u << 29) || params_used >= param_limit) {
         return 0;
     }
-    const auto allocation = history.Prepare(draw, anchor);
+    const auto allocation = history.Prepare(draw, anchor, high_priority);
     if (tracing) {
         std::printf("Motion trace:   -> store %u load %u vertices %u+%u\n", allocation.store,
                     allocation.load, allocation.first_vertex, allocation.vertices);

@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include "runtime_quit.h"
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <time.h>
@@ -13,6 +14,7 @@
 static pthread_mutex_t quit_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t quit_deadline;
 static int quit_title_seen;
+static volatile sig_atomic_t shutdown_requested;
 static uint64_t quit_now(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
@@ -62,4 +64,20 @@ void runtime_quit_on_save_done(void) {
     pthread_mutex_lock(&quit_lock);
     quit_check();
     pthread_mutex_unlock(&quit_lock);
+}
+void runtime_request_shutdown(void) {
+    __atomic_store_n(&shutdown_requested,1,__ATOMIC_RELEASE);
+}
+int runtime_shutdown_requested(void) {
+    return __atomic_load_n(&shutdown_requested,__ATOMIC_ACQUIRE)!=0;
+}
+int runtime_wait_saves_for_shutdown(uint32_t timeout_ms) {
+    if (!runtime_savedata_mounted()) return 1;
+    const uint64_t deadline=quit_now()+(uint64_t)timeout_ms*1000000ull;
+    while (runtime_savedata_mounted()) {
+        if (quit_now()>=deadline) return 0;
+        const struct timespec step={.tv_sec=0,.tv_nsec=10000000};
+        nanosleep(&step,NULL);
+    }
+    return 1;
 }
