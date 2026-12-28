@@ -789,7 +789,9 @@ void TemporalUpscaler::RunScaled() {
             all, vk::AccessFlagBits2::eNone, vk::ImageLayout::eGeneral,
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite);
     const bool spatial = BbSettings::IsSpatial(BbSettings::Get().upscaler);
-    if (!spatial) { // FSR 1 takes no motion vectors
+    // FSR 1 itself needs no motion vectors, but Frame Generation still reads `motion_image` and
+    // committed current/previous cameras in CaptureFrameGenScene().
+    if (!spatial || FrameGenerationWanted()) {
         camera_motion.RecordMotion(depth_view, *motion_view, w, h);
         if (camera_motion.CameraCut()) reset = true;
     }

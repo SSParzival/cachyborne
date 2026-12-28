@@ -99,6 +99,6 @@ void runtime_memory_set_guest_chunk_private(int (*import)(uint64_t phys, uint64_
 }
 void runtime_memory_set_guest_chunk_allocator(int (*alloc)(uint64_t phys, uint64_t size)) {
     write_lock();
-    chunk_alloc=alloc;
+    __atomic_store_n(&chunk_alloc,alloc,__ATOMIC_RELEASE);
     write_unlock();
 }

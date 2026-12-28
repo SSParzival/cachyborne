@@ -5,6 +5,7 @@
 #include "render/copy_filter.h"
 #include "common/thread.h"
 #include "shim/bb_env.h"
+#include "shim/bbport_threads.h"
 #include "shim/bbport_toggles.h"
 #include <cstdio>
 #include <cstring>
@@ -28,6 +29,7 @@ void CopyFilterThread::Stop() {
 
 void CopyFilterThread::Run(std::stop_token stop) {
     Common::SetCurrentThreadName("bb:CopyFilter");
+    BbThreads::gpu_side_helper = true; // hashes guest memory asynchronously; never block on GPU command thread
     for (u64 at = 0; !stop.stop_requested(); ++at) {
         for (;;) {
             const u64 observed = wake.load(std::memory_order_acquire);

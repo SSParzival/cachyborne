@@ -40,7 +40,8 @@ static void *ahead_main(void *arg) {
     const uint64_t phys=ahead[slot].phys, size=ahead[slot].size;
     pthread_mutex_unlock(&ahead_mutex);
     const uint64_t t0=trap_now_ns();
-    const int fd=chunk_alloc(phys,size);
+    GuestChunkAlloc alloc=__atomic_load_n(&chunk_alloc,__ATOMIC_ACQUIRE);
+    const int fd=alloc ? alloc(phys,size) : -1;
     printf("Runtime: direct memory %#" PRIx64 "+%" PRIu64 " MiB: its chunk made ahead in %.0f ms%s\n",phys,size>>20,
            (trap_now_ns()-t0)/1e6,fd>=0 || fd==CHUNK_IMPORTED ? "" : " (failed)");
     pthread_mutex_lock(&ahead_mutex);
@@ -58,8 +59,8 @@ static void *ahead_main(void *arg) {
     return NULL;
 }
 void runtime_memory_commit_ahead(uint64_t phys, uint64_t size) {
-    if (!chunk_alloc || private_import || !chunk_fds || !valid_phys_range(phys,size) ||
-        in_host_only(phys)) return;
+    if (!__atomic_load_n(&chunk_alloc,__ATOMIC_ACQUIRE) || private_import || !chunk_fds ||
+        !valid_phys_range(phys,size) || in_host_only(phys)) return;
     pthread_mutex_lock(&ahead_mutex);
     if (commit_inflight_size && commit_inflight_phys<phys+size &&
         phys<commit_inflight_phys+commit_inflight_size) {
@@ -121,9 +122,7 @@ static int drain_or_take_ahead(uint64_t phys, uint64_t size, int *fd) {
     }
     pthread_mutex_unlock(&ahead_mutex);
     if (discard_count) {
-        read_lock();
-        void (*release)(uint64_t, uint64_t)=chunk_free;
-        read_unlock();
+        GuestChunkFree release=__atomic_load_n(&chunk_free,__ATOMIC_ACQUIRE);
         for (size_t i=0;i<discard_count;++i) {
             if (discard[i].fd>=0) close(discard[i].fd);
             if (release) release(discard[i].phys,discard[i].size);
@@ -158,18 +157,20 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
     memset(pre_chunks,0,sizeof(pre_chunks));
     const uint64_t t0=trap_now_ns();
     int ahead_fd;
+    GuestChunkAlloc alloc=__atomic_load_n(&chunk_alloc,__ATOMIC_ACQUIRE);
     if (take_ahead(phys,size,&ahead_fd)) {
         pre_chunks[0]=(PreChunk){1,ahead_fd,phys,size};
-    } else if (!locked_import && !private_import && chunk_alloc && chunk_fds && !in_host_only(phys)) {
+    } else if (!locked_import && !private_import && alloc && chunk_fds && !in_host_only(phys)) {
         /* Pre-check under read_lock so out-of-range or already-committed calls never allocate a
-         * duplicate GPU chunk for an active range. */
+         * duplicate GPU chunk for an active range. If unlocked allocation fails transiently, fail
+         * immediately instead of re-invoking chunk_alloc under write_lock() or planting a -2 entry. */
         read_lock();
         const int eligible=commit_eligible_locked(phys,size);
         read_unlock();
-        if (eligible) {
-            const int fd=chunk_alloc(phys,size);
-            if (fd>=0 || fd==CHUNK_IMPORTED) pre_chunks[0]=(PreChunk){1,fd,phys,size};
-        }
+        if (!eligible) { commit_unlock(); return -1; }
+        const int fd=alloc(phys,size);
+        if (fd>=0 || fd==CHUNK_IMPORTED) pre_chunks[0]=(PreChunk){1,fd,phys,size};
+        else { commit_unlock(); return -1; }
     }
     const uint64_t t1=trap_now_ns();
     write_lock();
@@ -238,7 +239,13 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
         return 0;
     }
     if (!r || r->fd<0) {
-        /* No chunk (add_region left the range to the memfd): as it was. */
+        /* No chunk (locked allocation or mmap failed): remove any -2 placeholder so a future
+         * commit can retry once VRAM is available ("as it was"). */
+        if (r && r->phys==phys && r->size==size && r->fd==-2) {
+            const size_t idx=(size_t)(r-regions);
+            for (size_t i=idx;i+1<region_count;++i) regions[i]=regions[i+1];
+            --region_count;
+        }
         free(saved); write_unlock(); release_pre_chunks(); commit_unlock(); return -1;
     }
     if (saved) { memcpy(backing_base+phys,saved,size); free(saved); }
@@ -267,7 +274,7 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
 }
 /* bbport: the GPU library frees a chunk the runtime gave back (runtime_memory_decommit). */
 void runtime_memory_set_guest_chunk_free(void (*free_chunk)(uint64_t phys, uint64_t size)) {
-    write_lock(); chunk_free=free_chunk; write_unlock();
+    write_lock(); __atomic_store_n(&chunk_free,free_chunk,__ATOMIC_RELEASE); write_unlock();
 }
 /* bbport: [phys, phys+size) of direct memory holds nothing of interest any more (a heap's piece
  * given back): its pages go back to the system. Linux: holes in the memfd (zero again). Windows: the
@@ -304,12 +311,19 @@ void runtime_memory_discard_direct(uint64_t phys, uint64_t size) {
 int runtime_memory_decommit(uint64_t phys, uint64_t size) {
     if (!valid_phys_range(phys,size)) return -1;
     pthread_mutex_lock(&commit_mutex);
+    read_lock();
+    const int can_decommit=__atomic_load_n(&chunk_free,__ATOMIC_ACQUIRE)!=NULL &&
+                           deferred_end>deferred_phys && phys>=deferred_phys &&
+                           size<=deferred_end-phys;
+    read_unlock();
+    if (!can_decommit) { pthread_mutex_unlock(&commit_mutex); return -1; }
     pthread_mutex_lock(&ahead_mutex);
     commit_inflight_phys=phys; commit_inflight_size=size;
     pthread_mutex_unlock(&ahead_mutex);
     drain_or_take_ahead(phys,size,NULL);
     write_lock();
-    if (!chunk_free || !(deferred_end>deferred_phys) || phys<deferred_phys || size>deferred_end-phys) {
+    GuestChunkFree release=__atomic_load_n(&chunk_free,__ATOMIC_ACQUIRE);
+    if (!release || !(deferred_end>deferred_phys) || phys<deferred_phys || size>deferred_end-phys) {
         write_unlock(); commit_unlock(); return -1;
     }
     if (private_import) {
@@ -323,7 +337,6 @@ int runtime_memory_decommit(uint64_t phys, uint64_t size) {
         madvise((void *)va,size,MADV_DONTNEED);
         queue_hook(HOOK_UNMAP,va,size);
         queue_hook(HOOK_MAP,va,size);
-        void (*release)(uint64_t, uint64_t)=chunk_free;
         write_unlock();
         flush_hooks();
         release(phys,size);
@@ -348,7 +361,6 @@ int runtime_memory_decommit(uint64_t phys, uint64_t size) {
         for (size_t i=index;i+1<region_count;++i) regions[i]=regions[i+1];
         --region_count;
         discard_locked(phys,size);
-        void (*release)(uint64_t, uint64_t)=chunk_free;
         write_unlock();
         flush_hooks();
         release(phys,size);
@@ -383,7 +395,6 @@ int runtime_memory_decommit(uint64_t phys, uint64_t size) {
     for (size_t i=index;i+1<region_count;++i) regions[i]=regions[i+1];
     --region_count;
     close(fd);
-    void (*release)(uint64_t, uint64_t)=chunk_free;
     write_unlock();
     flush_hooks();
     if (release) release(phys,size);

@@ -38,7 +38,9 @@ inline bool IsCameraCut(CameraStep step, float distance, float degrees) {
 // Whether two cameras are available for motion reprojection once CommitFrameCamera() runs:
 // on Frame 2 after a loading screen / warp / respawn, `current` holds Frame 1 and `pass_camera`
 // holds Frame 2 before CommitFrameCamera() shifts them, so upscaling can start without skipping
-// an extra low-res frame.
+// an extra low-res frame. If `pass_has_camera` is true and `pass_camera_valid` is false (e.g. NaN
+// or zero projection), CommitFrameCamera() will replace `current` with that invalid camera, so
+// readiness must be false even if `current` and `previous` were valid on the prior frame.
 inline bool CameraHistoryReady(bool has_depth, bool committed, bool current_valid,
                                bool previous_valid, bool pass_has_camera,
                                bool pass_camera_valid) noexcept {
@@ -48,8 +50,10 @@ inline bool CameraHistoryReady(bool has_depth, bool committed, bool current_vali
     if (committed) {
         return current_valid && previous_valid;
     }
-    return (pass_has_camera && pass_camera_valid && current_valid) ||
-           (current_valid && previous_valid);
+    if (pass_has_camera) {
+        return pass_camera_valid && current_valid;
+    }
+    return current_valid && previous_valid;
 }
 
 struct VertexRange {

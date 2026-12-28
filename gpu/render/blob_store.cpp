@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "render/blob_store.h"
 #include "shim/bb_env.h"
+#include "shim/bbport_threads.h"
 
 #include <algorithm>
 #include <atomic>
@@ -173,7 +174,7 @@ void BlobStore::ReadAhead() {
     std::error_code ec;
     for (const auto& entry : std::filesystem::directory_iterator{dir, ec}) {
         const auto ext = entry.path().extension();
-        if (ext == ".meta" || ext == ".spv" || ext == ".key") {
+        if ((ext == ".meta" || ext == ".spv" || ext == ".key") && entry.is_regular_file(ec)) {
             files.push_back(entry.path());
         }
     }
@@ -204,8 +205,9 @@ void BlobStore::ReadAhead() {
             bytes.fetch_add(size, std::memory_order_relaxed);
         }
     };
-    // Cap startup read-ahead workers to 8 (matching the E-core cluster) and pin them as PipeCacheIO.
-    const u32 threads = u32(std::clamp<size_t>(files.size() / 64, 1, 8));
+    // Cap startup read-ahead workers to the process affinity budget and 8 E-cores.
+    const u32 max_threads = std::min(BbThreads::Available(), 8u);
+    const u32 threads = u32(std::clamp<size_t>(files.size() / 64, 1, max_threads));
     std::vector<std::jthread> pool;
     for (u32 t = 1; t < threads; ++t) {
         pool.emplace_back([&] {
@@ -311,7 +313,7 @@ void BlobStore::ForEachBlob(BlobType type,
     }
     std::error_code ec;
     for (const auto& entry : std::filesystem::directory_iterator{dir, ec}) {
-        if (entry.path().extension() != ext) {
+        if (entry.path().extension() != ext || !entry.is_regular_file(ec)) {
             continue;
         }
         using namespace Common::FS;

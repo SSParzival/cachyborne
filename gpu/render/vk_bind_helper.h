@@ -14,6 +14,7 @@
 
 #include "common/thread.h"
 #include "common/types.h"
+#include "shim/bbport_threads.h"
 
 namespace Vulkan {
 
@@ -86,6 +87,7 @@ public:
 private:
     void Run(std::stop_token stop) {
         Common::SetCurrentThreadName("bb:TexBind");
+        BbThreads::gpu_side_helper = true; // GPU/recording thread spins in Join(); never wait back on it
         on_helper = true;
         u64 seen = 0;
         while (!stop.stop_requested()) {

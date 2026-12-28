@@ -156,14 +156,14 @@ static void import_chunks_unlocked(uint64_t phys, uint64_t size) {
     }
     write_lock();
 }
-static void (*chunk_free)(uint64_t phys, uint64_t size);
 /* Chunks import_chunks_unlocked made that ensure_chunks did not take (the gaps changed): given back. */
 static void release_pre_chunks(void) {
+    GuestChunkFree release=__atomic_load_n(&chunk_free,__ATOMIC_ACQUIRE);
     for (size_t i=0;i<sizeof(pre_chunks)/sizeof(pre_chunks[0]);++i) {
         if (!pre_chunks[i].valid) continue;
         pre_chunks[i].valid=0;
         if (pre_chunks[i].fd>=0) close(pre_chunks[i].fd);
-        if (chunk_free) chunk_free(pre_chunks[i].phys,pre_chunks[i].size);
+        if (release) release(pre_chunks[i].phys,pre_chunks[i].size);
         printf("Runtime: a chunk made ahead for direct memory %#" PRIx64 "+%" PRIu64 " MiB was not needed\n",
                pre_chunks[i].phys,pre_chunks[i].size>>20);
     }

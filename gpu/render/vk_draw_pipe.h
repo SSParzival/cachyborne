@@ -456,6 +456,7 @@ private:
     }
 
     void ResolverRun(std::stop_token stop, u32 worker) {
+        BbThreads::gpu_side_helper = true; // stage B (and Drain) waits for resolvers; never wait on stage A
         char name[16];
         std::snprintf(name, sizeof(name), "bb:Resolve%u", worker);
         Common::SetCurrentThreadName(name);

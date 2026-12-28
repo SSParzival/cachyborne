@@ -223,11 +223,13 @@ int main() {
         cleanup.Open();
         const auto orphan_file = cleanup.Directory() / "interrupted.spv.tmp";
         const auto keep_dir = cleanup.Directory() / "keep_dir.tmp";
+        const auto bogus_meta_dir = cleanup.Directory() / "bogus.meta";
         {
             std::ofstream out(orphan_file, std::ios::binary);
             out << "partial";
         }
         fs::create_directory(keep_dir);
+        fs::create_directory(bogus_meta_dir);
         for (int i = 0; i < 80; ++i) {
             assert(cleanup.Save(BlobType::ShaderMeta, "many_" + std::to_string(i),
                                 std::vector<u8>{u8(i), u8(i ^ 0x55)}));
@@ -240,13 +242,20 @@ int main() {
         cleanup.Open();
         assert(!fs::exists(orphan_file));
         assert(fs::is_directory(keep_dir));
+        assert(fs::is_directory(bogus_meta_dir));
         cleanup.ReadAhead();
+        int read_ahead_metas = 0;
+        cleanup.ForEachBlob(BlobType::ShaderMeta, [&](std::vector<u8>&&) { ++read_ahead_metas; });
+        assert(read_ahead_metas == 83); // 3 from stream + 80 from cleanup; bogus.meta dir ignored
         for (int i = 0; i < 80; ++i) {
             std::vector<u8> out;
             cleanup.Load(BlobType::ShaderMeta, "many_" + std::to_string(i), out);
             assert((out == std::vector<u8>{u8(i), u8(i ^ 0x55)}));
         }
         cleanup.FinishPreload();
+        int disk_metas = 0;
+        cleanup.ForEachBlob(BlobType::ShaderMeta, [&](std::vector<u8>&&) { ++disk_metas; });
+        assert(disk_metas == 83);
         cleanup.Close();
     }
     fs::remove_all(root);

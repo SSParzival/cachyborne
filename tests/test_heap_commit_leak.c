@@ -45,6 +45,7 @@ static uint64_t last_freed_phys = 0;
 static uint64_t last_freed_size = 0;
 static int shrink_deferred_inside_alloc = 0;
 static unsigned alloc_delay_us = 0;
+static int fail_next_allocs = 0;
 
 static int model_has_overlap_locked(uint64_t phys, uint64_t size) {
     if (!size || phys > UINT64_MAX - size) return 1;
@@ -66,6 +67,8 @@ static int model_chunk_alloc(uint64_t phys, uint64_t size) {
         return -1;
     }
     ++alloc_calls;
+    const int fail_now = fail_next_allocs > 0;
+    if (fail_now) --fail_next_allocs;
     const int mode = next_mode;
     const int shrink = shrink_deferred_inside_alloc;
     const unsigned delay = alloc_delay_us;
@@ -73,6 +76,7 @@ static int model_chunk_alloc(uint64_t phys, uint64_t size) {
     pthread_mutex_unlock(&model_lock);
 
     if (delay) usleep(delay);
+    if (fail_now) return -1;
 
     if (mode == 1) {
         fd = CHUNK_IMPORTED;
@@ -307,6 +311,45 @@ int main(void) {
     assert(runtime_memory_decommit(phys, size) == 0);
     assert(count_ahead_slots() == 0 && model_count == 0);
 
-    puts("PASS: heap commit overflow, pre-chunk rollback, live-chunk preservation, overlapping ahead drain, decommit overflow, and concurrent commit/decommit/ahead");
+    /* Case 11: transient chunk_alloc failure calls chunk_alloc once (not twice under write_lock),
+     * leaves no -2 tombstone in regions[], and succeeds cleanly on retry. */
+    next_mode = 0;
+    alloc_calls = free_calls = 0;
+    fail_next_allocs = 1;
+    assert(runtime_memory_commit(phys, size) == -1);
+    assert(alloc_calls == 1 && region_count == 0 && model_count == 0);
+    assert(runtime_memory_commit(phys, size) == 0);
+    assert(alloc_calls == 2 && region_count == 1 && model_count == 1);
+    assert(runtime_memory_decommit(phys, size) == 0);
+    assert(region_count == 0 && model_count == 0);
+
+    /* Case 12: runtime_memory_decommit when chunk_free==NULL returns -1 WITHOUT draining/leaking
+     * a completed ahead[] chunk; subsequent commit still consumes that ahead[] chunk cleanly. */
+    alloc_calls = free_calls = 0;
+    runtime_memory_commit_ahead(phys, size);
+    wait_all_ahead_done();
+    assert(count_ahead_slots() == 1 && model_count == 1 && alloc_calls == 1);
+    runtime_memory_set_guest_chunk_free(NULL);
+    assert(runtime_memory_decommit(phys, size) == -1);
+    assert(count_ahead_slots() == 1 && model_count == 1);
+    runtime_memory_set_guest_chunk_free(model_chunk_free);
+    assert(runtime_memory_commit(phys, size) == 0);
+    assert(count_ahead_slots() == 0 && alloc_calls == 1 && model_count == 1);
+    assert(runtime_memory_decommit(phys, size) == 0);
+    assert(model_count == 0);
+
+    /* Case 13: in-flight ahead_main returning -1 while runtime_memory_commit waits in
+     * drain_or_take_ahead (state 1 -> 0 failure wakeup path) falls back and commits cleanly. */
+    alloc_calls = free_calls = 0;
+    fail_next_allocs = 1;
+    alloc_delay_us = 20000;
+    runtime_memory_commit_ahead(phys, size);
+    assert(runtime_memory_commit(phys, size) == 0);
+    alloc_delay_us = 0;
+    assert(count_ahead_slots() == 0 && alloc_calls == 2 && model_count == 1);
+    assert(runtime_memory_decommit(phys, size) == 0);
+    assert(model_count == 0);
+
+    puts("PASS: heap commit overflow, pre-chunk rollback, live-chunk preservation, overlapping ahead drain, decommit overflow, transient retry, unarmed decommit, failed-ahead wakeup, and concurrent commit/decommit/ahead");
     return 0;
 }

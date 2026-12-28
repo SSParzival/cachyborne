@@ -230,13 +230,17 @@ int main() {
     // - Frame 1 after InvalidateHistory (only pass_camera valid): not ready yet.
     // - Frame 2 after InvalidateHistory (Frame 1 in current, Frame 2 in pass_camera, previous still
     //   invalid before CommitFrameCamera): ready immediately without skipping an extra frame.
-    // - Invalid pass_camera with no previous camera: not ready.
+    // - Invalid pass_camera MUST be rejected even when both current and previous were valid on the
+    //   prior frame, because CommitFrameCamera() will overwrite current with that invalid camera.
+    // - No pass_camera yet keeps existing valid current+previous (CommitFrameCamera is a no-op).
     // - Already committed frame requires both current and previous valid.
     assert(!CameraHistoryReady(false, false, true, true, true, true));
     assert(!CameraHistoryReady(true, false, false, false, true, true));
     assert(CameraHistoryReady(true, false, true, false, true, true));
     assert(!CameraHistoryReady(true, false, true, false, true, false));
+    assert(!CameraHistoryReady(true, false, true, true, true, false));
     assert(!CameraHistoryReady(true, false, true, false, false, false));
+    assert(CameraHistoryReady(true, false, true, true, false, false));
     assert(CameraHistoryReady(true, true, true, true, false, false));
     assert(!CameraHistoryReady(true, true, true, false, true, true));
 

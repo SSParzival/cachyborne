@@ -157,6 +157,8 @@ static int pool_fd=-1;
 #define CHUNK (UINT64_C(256) << 20)
 typedef int (*GuestChunkAlloc)(uint64_t phys, uint64_t size);
 static GuestChunkAlloc chunk_alloc;
+typedef void (*GuestChunkFree)(uint64_t phys, uint64_t size);
+static GuestChunkFree chunk_free;
 static int *chunk_fds; /* per CHUNK of direct memory: -1 not decided, -2 memfd, -3 memfd the GPU
                         * imported (host memory: VK_EXT_external_memory_host), else a dma-buf fd */
 #define CHUNK_IMPORTED (-3)
@@ -220,9 +222,14 @@ static void add_region(uint64_t phys, uint64_t size) {
     int fd=0, found=0;
     for (size_t i=0;i<sizeof(pre_chunks)/sizeof(pre_chunks[0]);++i)
         if (pre_chunks[i].valid && pre_chunks[i].phys==phys && pre_chunks[i].size==size) { fd=pre_chunks[i].fd; pre_chunks[i].valid=0; found=1; break; }
-    if (!found) fd=chunk_alloc(phys,size);
+    if (!found) {
+        GuestChunkAlloc alloc=__atomic_load_n(&chunk_alloc,__ATOMIC_ACQUIRE);
+        fd=alloc ? alloc(phys,size) : -1;
+    }
     if (fd>=0 && mmap(backing_base+phys,size,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_FIXED,fd,0)==MAP_FAILED) {
         close(fd);
+        GuestChunkFree release=__atomic_load_n(&chunk_free,__ATOMIC_ACQUIRE);
+        if (release) release(phys,size);
         fd=-1;
     }
     advise_guest(backing_base+phys,size);

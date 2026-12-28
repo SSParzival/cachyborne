@@ -44,28 +44,57 @@ typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Li
 typedef struct { int used, host, dirty; Listing *dir; size_t position; char path[512]; char *commit, *temp; } File;
 typedef struct { char guest[64]; char host[512]; } Mount;
 static File files[MAX_FILES];
+static const char *inflight_temps[MAX_FILES * 2];
+static size_t inflight_temp_count;
 static Mount mounts[MAX_MOUNTS];
 static size_t mount_count, opens, reads, writes, missing;
 static uint64_t bytes_read;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_rwlock_t mounts_lock=PTHREAD_RWLOCK_INITIALIZER;
 
+static int inflight_temp_add(const char *path) {
+    pthread_mutex_lock(&lock);
+    if (inflight_temp_count>=sizeof(inflight_temps)/sizeof(inflight_temps[0])) {
+        pthread_mutex_unlock(&lock);
+        return -1;
+    }
+    inflight_temps[inflight_temp_count++]=path;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+static void inflight_temp_remove_locked(const char *path) {
+    for (size_t i=0;i<inflight_temp_count;++i) {
+        if (inflight_temps[i]==path) {
+            inflight_temps[i]=inflight_temps[--inflight_temp_count];
+            return;
+        }
+    }
+}
+static void inflight_temp_remove(const char *path) {
+    pthread_mutex_lock(&lock);
+    inflight_temp_remove_locked(path);
+    pthread_mutex_unlock(&lock);
+}
+
 static int save_path(const char *p) { return p && !strncmp(p,"/savedata",9); }
 static int temp_name(const char *name) {
     size_t n=strlen(name);
     return n>6 && !strcmp(name+n-6,".bbtmp");
 }
-/* Copies left by a crash (none of them open): removed when their directory is mounted. */
+/* Copies left by a crash (none of them open or committing): removed when their directory is mounted. */
 static void remove_stale_temps(const char *dir,int depth) {
     DIR *d=opendir(dir);
     if (!d) return;
+    size_t dlen=strlen(dir);
+    while (dlen>1 && dir[dlen-1]=='/') --dlen;
     for (struct dirent *e; (e=readdir(d));) {
         if (e->d_name[0]=='.') continue;
         char path[1024];
-        if ((size_t)snprintf(path,sizeof(path),"%s/%s",dir,e->d_name)>=sizeof(path)) continue;
+        if ((size_t)snprintf(path,sizeof(path),"%.*s/%s",(int)dlen,dir,e->d_name)>=sizeof(path)) continue;
         if (temp_name(e->d_name)) {
             int open_now=0;
             for (int i=3;i<MAX_FILES;++i) if (files[i].used && files[i].temp && !strcmp(files[i].temp,path)) open_now=1;
+            for (size_t i=0;!open_now && i<inflight_temp_count;++i) if (!strcmp(inflight_temps[i],path)) open_now=1;
             if (!open_now && !unlink(path)) printf("Runtime: removed %s (a save interrupted earlier; the file it would have replaced is intact)\n",path);
         } else if (depth<4 && e->d_type==DT_DIR) remove_stale_temps(path,depth+1);
     }
@@ -74,22 +103,27 @@ static void remove_stale_temps(const char *dir,int depth) {
 
 int runtime_file_mount(const char *guest,const char *host) {
     if (!guest || !host || strlen(guest)>=64 || strlen(host)>=512) return -1;
+    char norm[512];
+    size_t hlen=strlen(host);
+    while (hlen>1 && host[hlen-1]=='/') --hlen;
+    memcpy(norm,host,hlen);
+    norm[hlen]='\0';
     pthread_rwlock_wrlock(&mounts_lock);
     for (size_t i=0;i<mount_count;++i) if (!strcmp(mounts[i].guest,guest)) {
-        snprintf(mounts[i].host,sizeof(mounts[i].host),"%s",host);
+        snprintf(mounts[i].host,sizeof(mounts[i].host),"%s",norm);
         pthread_rwlock_unlock(&mounts_lock); return 0;
     }
     if (mount_count==MAX_MOUNTS) { pthread_rwlock_unlock(&mounts_lock); return -1; }
     /* Clean stale save temp files under mounts_lock before publishing a new /savedata mount so
-     * neither a concurrent double-mount nor a concurrent do_open() can race with cleanup.
+     * neither a concurrent double-mount nor a concurrent do_open()/do_close() can race cleanup.
      * Lock order is strictly mounts_lock -> lock (no caller acquires mounts_lock under lock). */
     if (save_path(guest)) {
         pthread_mutex_lock(&lock);
-        remove_stale_temps(host,0);
+        remove_stale_temps(norm,0);
         pthread_mutex_unlock(&lock);
     }
     snprintf(mounts[mount_count].guest,64,"%s",guest);
-    snprintf(mounts[mount_count].host,512,"%s",host);
+    snprintf(mounts[mount_count].host,512,"%s",norm);
     ++mount_count;
     pthread_rwlock_unlock(&mounts_lock);
     return 0;
@@ -383,6 +417,7 @@ static int open_for_commit(const char *path,const char *source,int flags,int mod
     char *t=malloc(n), *c=strdup(path);
     if (!t || !c) { free(t); free(c); return -ENOMEM; }
     snprintf(t,n,"%s.%u.bbtmp",path,__atomic_add_fetch(&temp_serial,1,__ATOMIC_RELAXED));
+    if (inflight_temp_add(t)!=0) { free(t); free(c); return -EMFILE; }
     int out=open(t,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,exists ? (int)(s.st_mode&07777) : mode ? mode : 0644);
     int e=out<0 ? errno : 0;
     if (!e && exists && !(hf&O_TRUNC)) {
@@ -394,7 +429,9 @@ static int open_for_commit(const char *path,const char *source,int flags,int mod
     int host=e ? -1 : open(t,hf&~(O_CREAT|O_EXCL|O_TRUNC));
     if (host<0) {
         if (!e) e=errno;
-        unlink(t); free(t); free(c);
+        unlink(t);
+        inflight_temp_remove(t);
+        free(t); free(c);
         return -e;
     }
     *commit=c; *temp=t;
@@ -597,10 +634,11 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     for (int i=3;i<MAX_FILES;++i) if (!files[i].used) { fd=i; break; }
     if (fd<0) {
         pthread_mutex_unlock(&lock); close(host); free_listing(dir);
-        if (temp) unlink(temp);
+        if (temp) { unlink(temp); inflight_temp_remove(temp); }
         free(commit); free(temp); return -EMFILE;
     }
     files[fd]=(File){.used=1,.host=host,.dir=dir,.commit=commit,.temp=temp};
+    if (temp) inflight_temp_remove_locked(temp);
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
     pthread_mutex_unlock(&lock);
@@ -626,11 +664,17 @@ static int64_t do_close(int fd) {
     if (!f) { pthread_mutex_unlock(&lock); return -EBADF; }
     File closed=*f;
     *f=(File){0};
+    int tracked=0;
+    if (closed.temp && inflight_temp_count<sizeof(inflight_temps)/sizeof(inflight_temps[0])) {
+        inflight_temps[inflight_temp_count++]=closed.temp;
+        tracked=1;
+    }
     pthread_mutex_unlock(&lock);
     free_listing(closed.dir);
     int result=0;
     if (closed.temp) result=commit_file(&closed);
     else close(closed.host);
+    if (tracked) inflight_temp_remove(closed.temp);
     if (save_trace() && save_path(closed.path))
         printf("Save trace: close(fd %d, %s)%s -> %d\n",fd,closed.path,closed.temp ? closed.dirty ? " commit" : " unwritten" : "",result);
     free(closed.commit); free(closed.temp);

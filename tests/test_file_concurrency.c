@@ -80,6 +80,32 @@ static void *save_open_worker(void *arg) {
     return NULL;
 }
 
+static void *sibling_remount_worker(void *arg) {
+    SaveRaceCtx *ctx = (SaveRaceCtx *)arg;
+    char slash_dir[1024];
+    snprintf(slash_dir, sizeof(slash_dir), "%s/", ctx->dir);
+    while (!__atomic_load_n(&ctx->start_flag, __ATOMIC_ACQUIRE)) {}
+    for (int i = 0; i < 200; ++i) {
+        assert(runtime_file_mount("/savedata2", (i & 1) ? slash_dir : ctx->dir) == 0);
+        runtime_file_unmount("/savedata2");
+    }
+    __atomic_store_n(&ctx->stop_flag, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void *shared_dir_save_worker(void *arg) {
+    SaveRaceCtx *ctx = (SaveRaceCtx *)arg;
+    while (!__atomic_load_n(&ctx->start_flag, __ATOMIC_ACQUIRE)) {}
+    while (!__atomic_load_n(&ctx->stop_flag, __ATOMIC_ACQUIRE)) {
+        const int64_t fd = do_open("/savedata0/userdata0001", 0x601, 0644);
+        assert(fd >= 3);
+        assert(do_write((int)fd, "SAVE_ATOM", 9) == 9);
+        assert(do_close((int)fd) == 0);
+        ++ctx->commits;
+    }
+    return NULL;
+}
+
 int main(void) {
     char root[] = "/tmp/cachy_file_conc_XXXXXX";
     assert(mkdtemp(root) != NULL);
@@ -149,6 +175,24 @@ int main(void) {
     }
     char saved1[1024];
     snprintf(saved1, sizeof(saved1), "%s/userdata0001", save_dir);
+    unlink(saved1);
+
+    /* Concurrent sibling /savedata2 mount/unmount (including trailing-slash host path) sharing
+     * the same host directory as /savedata0 must NEVER unlink an in-flight .bbtmp during
+     * open_for_commit() or do_close()->commit_file(). */
+    assert(runtime_file_mount("/savedata0", save_dir) == 0);
+    {
+        SaveRaceCtx sctx = {.dir = save_dir, .start_flag = 0, .stop_flag = 0, .commits = 0};
+        pthread_t remounter, saver;
+        assert(pthread_create(&remounter, NULL, sibling_remount_worker, &sctx) == 0);
+        assert(pthread_create(&saver, NULL, shared_dir_save_worker, &sctx) == 0);
+        __atomic_store_n(&sctx.start_flag, 1, __ATOMIC_RELEASE);
+        pthread_join(remounter, NULL);
+        pthread_join(saver, NULL);
+        assert(sctx.commits > 0);
+    }
+    assert(inflight_temp_count == 0);
+    runtime_file_unmount("/savedata0");
     unlink(saved1);
 
     /* Saturated mount table (MAX_MOUNTS) fails cleanly WITHOUT running remove_stale_temps(). */
