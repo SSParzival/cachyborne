@@ -334,11 +334,12 @@ static void fault(int sig, siginfo_t *info, void *context) {
 }
 static uintptr_t exe_base;
 #ifndef _WIN32
-/* External termination (SIGTERM/SIGHUP): signal the window loop to wait briefly
- * for active saves and flush compiled shaders before exiting; a second signal
- * exits immediately. Pre-window startup / cpu-only exits immediately. */
+/* External termination (SIGTERM/SIGHUP/SIGINT): once the window loop is live,
+ * signal it to wait briefly for active saves and flush compiled shaders before
+ * exiting; a second signal or any signal before the window loop is armed exits
+ * immediately with 128 + sig. SA_RESTART prevents interrupting in-flight save I/O. */
 static void graceful_shutdown_signal(int sig) {
-    if (!gpu_enabled || runtime_shutdown_requested()) _exit(128 + sig);
+    if (!runtime_shutdown_armed() || runtime_shutdown_requested()) _exit(128 + sig);
     runtime_request_shutdown();
 }
 /* Watchdog: dump RIP and the rbp frame chain of every thread (guest offsets
@@ -632,9 +633,11 @@ int main(int argc, char **argv) {
     struct sigaction alarm_action = {0}; alarm_action.sa_sigaction = watchdog; alarm_action.sa_flags = SA_SIGINFO;
     sigemptyset(&alarm_action.sa_mask); sigaction(SIGALRM, &alarm_action, NULL);
     struct sigaction term_action = {0}; term_action.sa_handler = graceful_shutdown_signal;
+    term_action.sa_flags = SA_RESTART;
     sigemptyset(&term_action.sa_mask);
     sigaction(SIGTERM, &term_action, NULL);
     sigaction(SIGHUP, &term_action, NULL);
+    sigaction(SIGINT, &term_action, NULL);
     alarm(timeout_seconds); /* 0 disables the watchdog */
 #endif
     FILE *f = fopen(argv[1], "rb");

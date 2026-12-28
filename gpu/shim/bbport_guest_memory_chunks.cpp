@@ -2,15 +2,33 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // bbport guest memory: chunks the GPU gets whole (dma-buf exports, host imports, private regions).
 #include "bbport_guest_memory_internal.h"
+#include <limits>
 
 namespace BbGuestMemory::detail {
+
+namespace {
+bool HasChunkOverlapLocked(u64 phys, u64 size) {
+    if (size == 0 || phys > std::numeric_limits<u64>::max() - size) {
+        return true;
+    }
+    const u64 end = phys + size;
+    for (std::size_t i = 0; i < chunk_count; ++i) {
+        const u64 c_phys = chunks[i]->phys;
+        const u64 c_end = c_phys + chunks[i]->size;
+        if (c_phys < end && phys < c_end) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
 
 /// The runtime's chunk allocator: a dma-buf fd of `size` bytes of GPU-visible memory, or -1.
 int AllocChunk(u64 phys, u64 size) {
     const bool in_vram = ChunkInVram(phys, size);
     {
         std::scoped_lock lk{mutex};
-        if (chunk_count == MaxChunks) {
+        if (chunk_count >= MaxChunks || HasChunkOverlapLocked(phys, size)) {
             return -1;
         }
     }
@@ -79,6 +97,12 @@ int AllocChunk(u64 phys, u64 size) {
     }
     {
         std::scoped_lock lk{mutex};
+        if (chunk_count >= MaxChunks || HasChunkOverlapLocked(phys, size)) {
+            close(fd);
+            device.freeMemory(memory);
+            device.destroyBuffer(buffer);
+            return -1;
+        }
         std::size_t i = chunk_count++;
         for (; i > 0 && chunks[i - 1]->phys > phys; --i) {
             chunks[i] = chunks[i - 1];
@@ -219,7 +243,7 @@ int ImportPrivate(u64 phys, u64 size, void* pointer) {
 bool RegisterImported(u64 phys, u64 size, void* pointer) {
     {
         std::scoped_lock lk{mutex};
-        if (chunk_count == MaxChunks) {
+        if (chunk_count >= MaxChunks || HasChunkOverlapLocked(phys, size)) {
             return false;
         }
     }
@@ -259,6 +283,11 @@ bool RegisterImported(u64 phys, u64 size, void* pointer) {
     }
     {
         std::scoped_lock lk{mutex};
+        if (chunk_count >= MaxChunks || HasChunkOverlapLocked(phys, size)) {
+            device.freeMemory(memory);
+            device.destroyBuffer(buffer);
+            return false;
+        }
         std::size_t i = chunk_count++;
         for (; i > 0 && chunks[i - 1]->phys > phys; --i) {
             chunks[i] = chunks[i - 1];

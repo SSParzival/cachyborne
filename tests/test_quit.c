@@ -2,9 +2,12 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_error.h>
 static atomic_uint_fast64_t now_ns=1000000000;
@@ -33,6 +36,48 @@ static void *notify(void *unused) {
         runtime_quit_at_title();runtime_quit_on_save_done();
     }
     return NULL;
+}
+static void test_signal_handler(int sig) {
+    if (!runtime_shutdown_armed() || runtime_shutdown_requested()) _exit(128 + sig);
+    runtime_request_shutdown();
+}
+static void test_real_signals(void) {
+    /* Subtest A: SIGTERM before window loop is armed exits immediately with 128 + SIGTERM. */
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        struct sigaction sa = {0};
+        sa.sa_handler = test_signal_handler;
+        sa.sa_flags = SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGTERM, &sa, NULL);
+        raise(SIGTERM);
+        _exit(0);
+    }
+    int status = 0;
+    assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 128 + SIGTERM);
+
+    /* Subtest B: once armed, first SIGINT requests graceful shutdown; second SIGINT exits 128 + SIGINT. */
+    pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        struct sigaction sa = {0};
+        sa.sa_handler = test_signal_handler;
+        sa.sa_flags = SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGINT, &sa, NULL);
+        runtime_arm_shutdown();
+        assert(runtime_shutdown_armed());
+        assert(!runtime_shutdown_requested());
+        raise(SIGINT);
+        assert(runtime_shutdown_requested());
+        raise(SIGINT); /* second signal exits immediately */
+        _exit(0);
+    }
+    status = 0;
+    assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 128 + SIGINT);
 }
 int main(void) {
     /* No confirmation (including No/cancel) cannot close even at title. */
@@ -67,8 +112,12 @@ int main(void) {
     assert(!pthread_create(&b,NULL,notify,NULL));
     pthread_join(a,NULL);pthread_join(b,NULL);
     assert(atomic_load(&pushed)==4);
-    /* External shutdown request and bounded save drain. */
+    /* External shutdown arming, request, real signal delivery, and bounded save drain. */
+    test_real_signals();
+    assert(!runtime_shutdown_armed());
     assert(!runtime_shutdown_requested());
+    runtime_arm_shutdown();
+    assert(runtime_shutdown_armed());
     runtime_request_shutdown();
     assert(runtime_shutdown_requested());
     atomic_store(&mounts,0);
@@ -76,5 +125,5 @@ int main(void) {
     atomic_store(&mounts,1);
     assert(runtime_wait_saves_for_shutdown(0)==0);
     atomic_store(&mounts,0);
-    puts("PASS: confirmed-only exit, title/save ordering, all mounts, expiry, cancellation, failed event retry, concurrent notifications and external shutdown drain");
+    puts("PASS: confirmed-only exit, title/save ordering, all mounts, expiry, cancellation, failed event retry, concurrent notifications, armed signals and external shutdown drain");
 }

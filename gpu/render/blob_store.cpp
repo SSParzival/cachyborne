@@ -81,6 +81,16 @@ bool BlobStore::Flush() {
     return !first_failed || first_failed > target;
 }
 
+bool BlobStore::FlushFor(std::chrono::milliseconds timeout) {
+    if (!opened) return false;
+    std::unique_lock lk{mutex};
+    const u64 target = submitted;
+    if (!flushed.wait_for(lk, timeout, [&] { return completed >= target; })) {
+        return false;
+    }
+    return !first_failed || first_failed > target;
+}
+
 std::filesystem::path BlobStore::PathOf(BlobType type, const std::string& name) const {
     return dir / (name + Extension(type));
 }

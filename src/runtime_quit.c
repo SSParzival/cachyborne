@@ -14,6 +14,7 @@
 static pthread_mutex_t quit_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t quit_deadline;
 static int quit_title_seen;
+static volatile sig_atomic_t shutdown_armed;
 static volatile sig_atomic_t shutdown_requested;
 static uint64_t quit_now(void) {
     struct timespec t;
@@ -64,6 +65,12 @@ void runtime_quit_on_save_done(void) {
     pthread_mutex_lock(&quit_lock);
     quit_check();
     pthread_mutex_unlock(&quit_lock);
+}
+void runtime_arm_shutdown(void) {
+    __atomic_store_n(&shutdown_armed,1,__ATOMIC_RELEASE);
+}
+int runtime_shutdown_armed(void) {
+    return __atomic_load_n(&shutdown_armed,__ATOMIC_ACQUIRE)!=0;
 }
 void runtime_request_shutdown(void) {
     __atomic_store_n(&shutdown_requested,1,__ATOMIC_RELEASE);

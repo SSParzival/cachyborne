@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "bbport_free_check.h"
+#include "common/thread.h"
 #include "shim/bb_env.h"
 
 #include <algorithm>
@@ -287,7 +288,7 @@ struct Track {
 };
 
 void Watcher() {
-    pthread_setname_np(pthread_self(), "bbFreeCheck");
+    Common::SetCurrentThreadName("bbFreeCheck");
     std::array<u64, 256> reported{};
     u32 reported_next = 0;
     std::unordered_map<u64, Track> tracks;

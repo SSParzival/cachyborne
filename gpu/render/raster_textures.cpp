@@ -73,7 +73,8 @@ bool Rasterizer::TransitSampled(VideoCore::Image& image,
                                vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
     }
     const VideoCore::SubresourceRange range =
-        VideoCore::ClampSubresourceRange(desc.view_info.range, image.info.resources);
+        VideoCore::ClampSubresourceRange(desc.view_info.range, image.info.resources,
+                                         image.info.props.is_volume);
     if (range.extent.levels == 0 || range.extent.layers == 0) {
         return false;
     }

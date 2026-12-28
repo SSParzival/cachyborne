@@ -180,8 +180,9 @@ int main() {
             assert(cleanup.Save(BlobType::ShaderMeta, "many_" + std::to_string(i),
                                 std::vector<u8>{u8(i), u8(i ^ 0x55)}));
         }
-        assert(cleanup.Flush());
+        assert(cleanup.FlushFor(std::chrono::milliseconds(5000)));
         cleanup.Close();
+        assert(!cleanup.FlushFor(std::chrono::milliseconds(50)));
 
         assert(fs::exists(orphan_file));
         cleanup.Open();

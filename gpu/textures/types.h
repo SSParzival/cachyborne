@@ -52,33 +52,54 @@ struct SubresourceRange {
     auto operator<=>(const SubresourceRange&) const = default;
 };
 
-/// Clamps `range` to `[0, limits)` without uint32 overflow; out-of-range bases collapse to empty extent.
+/// Clamps `range` to `[0, limits)` without uint32 overflow; out-of-range bases collapse to empty
+/// extent. For 3D volume images (`is_volume == true`), Vulkan image barriers always address the
+/// whole 3D mip (`baseArrayLayer = 0, layerCount = limits.layers`), never individual depth slices.
 [[nodiscard]] constexpr SubresourceRange ClampSubresourceRange(SubresourceRange range,
-                                                               SubresourceExtent limits) noexcept {
+                                                               SubresourceExtent limits,
+                                                               bool is_volume = false) noexcept {
     const u32 base_level = std::min(range.base.level, limits.levels);
-    const u32 base_layer = std::min(range.base.layer, limits.layers);
     const u32 max_levels = limits.levels - base_level;
+    const u32 levels = std::min(range.extent.levels, max_levels);
+    if (is_volume) {
+        return {
+            .base = {.level = base_level, .layer = 0},
+            .extent = {.levels = levels, .layers = range.extent.layers == 0 ? 0u : limits.layers},
+        };
+    }
+    const u32 base_layer = std::min(range.base.layer, limits.layers);
     const u32 max_layers = limits.layers - base_layer;
     return {
         .base = {.level = base_level, .layer = base_layer},
-        .extent = {.levels = std::min(range.extent.levels, max_levels),
-                   .layers = std::min(range.extent.layers, max_layers)},
+        .extent = {.levels = levels, .layers = std::min(range.extent.layers, max_layers)},
     };
 }
 
 /// Clamps `range` for a Vulkan image view, keeping at least one valid mip level and array layer
 /// whenever `limits` is non-empty (VkImageViewCreateInfo requires levelCount >= 1, layerCount >= 1).
+/// When `volume_depth > 0` (2D / 2DArray slice view of a 3D image), layers index depth slices
+/// `[0, max(volume_depth >> base_level, 1))` and `levelCount` is clamped to 1 (VUID-04970).
+/// When `single_layer_view` is true (`e1D`, `e2D`, `e3D`), `layerCount` is clamped to 1 (VUID-04973).
 [[nodiscard]] constexpr SubresourceRange ClampViewSubresourceRange(SubresourceRange range,
-                                                                   SubresourceExtent limits) noexcept {
+                                                                   SubresourceExtent limits,
+                                                                   u32 volume_depth = 0,
+                                                                   bool single_layer_view = false) noexcept {
     if (limits.levels == 0 || limits.layers == 0) {
         return {{0, 0}, {0, 0}};
     }
     const u32 base_level = std::min(range.base.level, limits.levels - 1);
-    const u32 base_layer = std::min(range.base.layer, limits.layers - 1);
     const u32 max_levels = limits.levels - base_level;
-    const u32 max_layers = limits.layers - base_layer;
-    const u32 levels = range.extent.levels == 0 ? 1u : std::min(range.extent.levels, max_levels);
-    const u32 layers = range.extent.layers == 0 ? 1u : std::min(range.extent.layers, max_layers);
+    const u32 levels = volume_depth > 0
+                           ? 1u
+                           : (range.extent.levels == 0 ? 1u : std::min(range.extent.levels, max_levels));
+    const u32 layer_limit =
+        volume_depth > 0 ? (base_level < 32 ? std::max(volume_depth >> base_level, 1u) : 1u)
+                         : limits.layers;
+    const u32 base_layer = std::min(range.base.layer, layer_limit - 1);
+    const u32 max_layers = layer_limit - base_layer;
+    const u32 layers = single_layer_view
+                           ? 1u
+                           : (range.extent.layers == 0 ? 1u : std::min(range.extent.layers, max_layers));
     return {
         .base = {.level = base_level, .layer = base_layer},
         .extent = {.levels = levels, .layers = layers},

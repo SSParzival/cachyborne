@@ -24,13 +24,22 @@ int main() {
     assert(!guard.ObserveSleepNs(1'000'000ull));
     assert(guard.consecutive == 0 && !guard.Tripped());
 
+    // ResetStreak clears partial streaks (e.g. when toggled off for FG) but never untrips.
+    assert(!guard.ObserveSleepNs(AntiLagStallGuard::DefaultThresholdNs));
+    assert(!guard.ObserveSleepNs(AntiLagStallGuard::DefaultThresholdNs));
+    assert(guard.consecutive == 2 && !guard.Tripped());
+    guard.ResetStreak();
+    assert(guard.consecutive == 0 && !guard.Tripped());
+
     // Exactly DefaultMaxConsecutive (3) stalls in a row trip the guard permanently.
     assert(!guard.ObserveSleepNs(AntiLagStallGuard::DefaultThresholdNs));
     assert(!guard.ObserveSleepNs(AntiLagStallGuard::DefaultThresholdNs));
     assert(guard.ObserveSleepNs(AntiLagStallGuard::DefaultThresholdNs));
     assert(guard.Tripped());
 
-    // Once tripped, even healthy frames remain tripped for the session.
+    // Once tripped, ResetStreak and healthy frames cannot untrip the guard for the session.
+    guard.ResetStreak();
+    assert(guard.Tripped());
     assert(guard.ObserveSleepNs(0));
     assert(guard.Tripped());
 

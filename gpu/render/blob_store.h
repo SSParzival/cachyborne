@@ -6,6 +6,7 @@
 // file renamed into place, so a crash leaves the old file or none, never a cut-short one.
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -43,6 +44,8 @@ public:
     /// a visibility barrier for another process, not an fsync/durability promise.
     /// Open/Close must be serialized with producers and Flush callers.
     bool Flush();
+    /// Bounded variant of Flush() for shutdown paths; returns false if closed, timed out, or failed.
+    bool FlushFor(std::chrono::milliseconds timeout);
     [[nodiscard]] bool IsOpened() const {
         return opened;
     }

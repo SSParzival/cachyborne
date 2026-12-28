@@ -375,10 +375,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         scene_started = false;
         DumpTracedInputs();
         DumpPassImages('p');
+        vbao->OnDisplayPass(cb_descs[0].first);
         if (camera_motion->Enabled()) {
             after_display_pass.self = this;
             upscaler->OnDisplayPassStart(regs.color_buffers[0].Address());
-            vbao->OnDisplayPass(cb_descs[0].first);
             camera_motion->OnDisplayPass(cb_descs[0].first);
             if (upscaler->OnFrameStart()) {
                 object_motion->InvalidateHistory();

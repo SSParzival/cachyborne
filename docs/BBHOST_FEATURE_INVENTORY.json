@@ -222,10 +222,10 @@
     },
     {
       "id": "stability_affinity_motion_and_testing_sync_2026_12",
-      "upstream": "droogie/bbhost@v0.3.1 (external SIGTERM/SIGHUP save+shader flush, stale .tmp cleanup); Awakenchan/LanternEngine@v0.9.43-0.9.44-beta1 (character motion-vector priority reservation, Anti-Lag 2 stall guard, parallel file mount lookups); deadinside28/bloodborne_pc@0.8-pre1 (TransitSampled subresource clamping, gpu_frames counting with upscaler=none)",
-      "local": "src/{cachy_affinity.h,probe.c,runtime_file.c,runtime_memory.c,runtime_quit.h,runtime_quit.c,runtime_memory/heap_commit.c}; gpu/shim/{bbgpu.cpp,bbport_affinity.cpp}; gpu/render/{blob_store.cpp,raster_textures.cpp,rasterizer.cpp,vk_low_latency.h,vk_low_latency.cpp}; gpu/textures/{types.h,image.cpp,image_view.cpp}; gpu/upscale/{motion_history.h,vk_object_motion.h,vk_object_motion.cpp}; gpu/CMakeLists.txt; build.sh; pytest.ini; scripts/check-all.sh; docs/OPTIMIZATION_ROADMAP_2026.md",
+      "upstream": "droogie/bbhost@v0.3.1 (external SIGTERM/SIGHUP/SIGINT save+shader flush with SA_RESTART, stale .tmp cleanup); Awakenchan/LanternEngine@v0.9.43-0.9.44-beta1 (character motion-vector priority reservation, Anti-Lag 2 stall guard, parallel file mount lookups); deadinside28/bloodborne_pc@0.8-pre1 (TransitSampled/3D volume subresource clamping, gpu_frames counting with upscaler=none)",
+      "local": "src/{cachy_affinity.h,probe.c,runtime_file.c,runtime_memory.c,runtime_quit.h,runtime_quit.c,runtime_memory/heap_commit.c}; gpu/shim/{bbgpu.cpp,bbport_affinity.cpp,bbport_free_check.cpp,bbport_guest_memory_chunks.cpp}; gpu/render/{blob_store.h,blob_store.cpp,raster_textures.cpp,rasterizer.cpp,vk_low_latency.h,vk_low_latency.cpp}; gpu/textures/{types.h,image.cpp,image_view.cpp}; gpu/upscale/{motion_history.h,vk_object_motion.h,vk_object_motion.cpp}; gpu/CMakeLists.txt; build.sh; pytest.ini; scripts/check-all.sh; docs/OPTIMIZATION_ROADMAP_2026.md",
       "status": "implemented_and_regression_verified",
-      "remaining": "Unit, C, CTest, SPIR-V, Vulkan smoke and pytest suites pass; live retail gameplay profiling (LLVM PGO, BB_FG_ASYNC=1 A/B on RX 9070 XT, warp-reset visual audit) remains tracked in docs/OPTIMIZATION_ROADMAP_2026.md."
+      "remaining": "Unit, C, TSan/ASan/UBSan, full 126/126 CTest (with retail ELF), SPIR-V, Vulkan smoke and pytest suites pass; live retail gameplay profiling (LLVM PGO, BB_FG_ASYNC=1 A/B on RX 9070 XT, warp-reset visual audit) remains tracked in docs/OPTIMIZATION_ROADMAP_2026.md."
     }
   ],
   "latest_inspected_commit": "v0.3.1",

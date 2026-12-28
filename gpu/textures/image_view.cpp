@@ -104,7 +104,16 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     if (!info.is_storage) {
         usage.usage &= ~vk::ImageUsageFlagBits::eStorage;
     }
-    const SubresourceRange clamped = ClampViewSubresourceRange(info.range, image.info.resources);
+    const vk::ImageViewType vk_view_type = ViewType(info.type);
+    const bool single_layer_view = vk_view_type == vk::ImageViewType::e1D ||
+                                   vk_view_type == vk::ImageViewType::e2D ||
+                                   vk_view_type == vk::ImageViewType::e3D;
+    const u32 volume_depth =
+        (image.info.props.is_volume && vk_view_type != vk::ImageViewType::e3D)
+            ? image.info.size.depth
+            : 0u;
+    const SubresourceRange clamped =
+        ClampViewSubresourceRange(info.range, image.info.resources, volume_depth, single_layer_view);
     vk::ImageViewMinLodCreateInfoEXT min_lod{};
     if (info.min_lod != 0 && instance.IsImageViewMinLodSupported() && clamped.extent.levels > 0) {
         const u32 last_level = clamped.base.level + clamped.extent.levels - 1;
@@ -134,7 +143,7 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     const vk::ImageViewCreateInfo create_info = {
         .pNext = &usage,
         .image = image.GetImage(),
-        .viewType = ViewType(info.type),
+        .viewType = vk_view_type,
         .format = instance.GetSupportedFormat(format, image.format_features),
         .components = info.mapping,
         .subresourceRange{
@@ -152,13 +161,14 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     const char* aspect_name = aspect & vk::ImageAspectFlagBits::eDepth     ? "depth"
                               : aspect & vk::ImageAspectFlagBits::eStencil ? "stencil"
                                                                            : "color";
-    Vulkan::SetObjectName(instance.GetDevice(), *image_view,
-                          "view {}x{}x{} {:#x}+{:#x} levels {}..{} layers {}..{} {}",
-                          image.info.size.width, image.info.size.height, image.info.size.depth,
-                          image.info.guest_address, image.info.guest_size, info.range.base.level,
-                          info.range.base.level + info.range.extent.levels - 1,
-                          info.range.base.layer,
-                          info.range.base.layer + info.range.extent.layers - 1, aspect_name);
+    Vulkan::SetObjectName(
+        instance.GetDevice(), *image_view,
+        "view {}x{}x{} {:#x}+{:#x} levels {}..{} layers {}..{} {}", image.info.size.width,
+        image.info.size.height, image.info.size.depth, image.info.guest_address,
+        image.info.guest_size, clamped.base.level,
+        clamped.base.level + (clamped.extent.levels ? clamped.extent.levels - 1 : 0),
+        clamped.base.layer,
+        clamped.base.layer + (clamped.extent.layers ? clamped.extent.layers - 1 : 0), aspect_name);
 }
 
 ImageView::~ImageView() = default;

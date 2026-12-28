@@ -73,21 +73,30 @@ static void remove_stale_temps(const char *dir,int depth) {
 }
 
 int runtime_file_mount(const char *guest,const char *host) {
+    if (!guest || !host || strlen(guest)>=64 || strlen(host)>=512) return -1;
+    /* Clean stale save temp files before publishing a new /savedata mount so a concurrent
+     * do_open() cannot create an unregistered .bbtmp that remove_stale_temps() would unlink. */
+    if (save_path(guest)) {
+        pthread_rwlock_rdlock(&mounts_lock);
+        int exists=0;
+        for (size_t i=0;i<mount_count;++i) if (!strcmp(mounts[i].guest,guest)) { exists=1; break; }
+        pthread_rwlock_unlock(&mounts_lock);
+        if (!exists) {
+            pthread_mutex_lock(&lock);
+            remove_stale_temps(host,0);
+            pthread_mutex_unlock(&lock);
+        }
+    }
     pthread_rwlock_wrlock(&mounts_lock);
     for (size_t i=0;i<mount_count;++i) if (!strcmp(mounts[i].guest,guest)) {
         snprintf(mounts[i].host,sizeof(mounts[i].host),"%s",host);
         pthread_rwlock_unlock(&mounts_lock); return 0;
     }
-    if (mount_count==MAX_MOUNTS || strlen(guest)>=64 || strlen(host)>=512) { pthread_rwlock_unlock(&mounts_lock); return -1; }
+    if (mount_count==MAX_MOUNTS) { pthread_rwlock_unlock(&mounts_lock); return -1; }
     snprintf(mounts[mount_count].guest,64,"%s",guest);
     snprintf(mounts[mount_count].host,512,"%s",host);
     ++mount_count;
     pthread_rwlock_unlock(&mounts_lock);
-    if (save_path(guest)) {
-        pthread_mutex_lock(&lock);
-        remove_stale_temps(host,0);
-        pthread_mutex_unlock(&lock);
-    }
     return 0;
 }
 void runtime_file_unmount(const char *guest) {
@@ -228,8 +237,9 @@ static int translate(const char *guest,char *out,size_t size) {
     if (result==ENOENT) fprintf(stderr,"Runtime: no mount for guest path %s\n",guest);
     /* BB_FILE_TRACE=1: every guest path the game opens, stats or checks (mods, missing files). */
     static int trace=-1;
-    if (trace<0) { const char *t=bb_env("BB_FILE_TRACE"); trace=t && t[0]=='1'; }
-    if (trace) printf("File trace: %s -> %s\n",guest,result ? "(no mount)" : out);
+    int tval=__atomic_load_n(&trace,__ATOMIC_RELAXED);
+    if (tval<0) { const char *t=bb_env("BB_FILE_TRACE"); tval=t && t[0]=='1'; __atomic_store_n(&trace,tval,__ATOMIC_RELAXED); }
+    if (tval) printf("File trace: %s -> %s\n",guest,result ? "(no mount)" : out);
     return result;
 }
 /* The PS4's file system ignores case, and the game asks for lower-case names
@@ -322,9 +332,19 @@ static File *get(int fd) {
     return &files[fd];
 }
 /* BB_AUDIO_TRACE=1: sound file opens and failed reads (missing game sounds). */
-static int audio_trace(void) { static int v=-1; if (v<0) { const char *e=bb_env("BB_AUDIO_TRACE"); v=e && e[0]=='1'; } return v; }
+static int audio_trace(void) {
+    static int v=-1;
+    int r=__atomic_load_n(&v,__ATOMIC_RELAXED);
+    if (r<0) { const char *e=bb_env("BB_AUDIO_TRACE"); r=e && e[0]=='1'; __atomic_store_n(&v,r,__ATOMIC_RELAXED); }
+    return r;
+}
 /* BB_SAVE_TRACE=1: every operation on save files (/savedataN). */
-static int save_trace(void) { static int v=-1; if (v<0) { const char *e=bb_env("BB_SAVE_TRACE"); v=e && e[0]=='1'; } return v; }
+static int save_trace(void) {
+    static int v=-1;
+    int r=__atomic_load_n(&v,__ATOMIC_RELAXED);
+    if (r<0) { const char *e=bb_env("BB_SAVE_TRACE"); r=e && e[0]=='1'; __atomic_store_n(&v,r,__ATOMIC_RELAXED); }
+    return r;
+}
 /* Game mounts (including linked mod overlays) are read-only. Saves use other mounts. */
 static int game_path(const char *p) {
     if (!p || !*p) return 0;
@@ -571,7 +591,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
         printf("Save trace: open(%s, flags 0x%x) -> host %d%s%s\n",guest,flags,host,temp ? ", copy " : "",temp ? temp : "");
     if (host<0) {
         e=errno;
-        if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
+        if (e==ENOENT) { __atomic_add_fetch(&missing,1,__ATOMIC_RELAXED); printf("Runtime: open(%s) -> not found\n",guest); }
         return -e;
     }
     struct stat s;
@@ -650,7 +670,9 @@ static void touch_for_write(void *buffer,uint64_t size) {
 static ssize_t read_retrying(int h,void *buffer,uint64_t size,int64_t offset,int positional) {
     ssize_t n=-1;
     for (int attempt=0; attempt<8; ++attempt) {
-        n=positional ? pread(h,buffer,size,offset) : read(h,buffer,size);
+        do {
+            n=positional ? pread(h,buffer,size,offset) : read(h,buffer,size);
+        } while (n<0 && errno==EINTR);
         if (n>=0 || errno!=EFAULT) break;
         touch_for_write(buffer,size);
     }
@@ -701,7 +723,8 @@ static int64_t do_write(int fd,const void *buffer,uint64_t size) {
     int h=host_fd_written(fd);
     if (h<0) return -EBADF;
     touch_for_read(buffer,size);
-    ssize_t n=write(h,buffer,size);
+    ssize_t n;
+    do { n=write(h,buffer,size); } while (n<0 && errno==EINTR);
     if (n<0) return -errno;
     __atomic_add_fetch(&writes,1,__ATOMIC_RELAXED);
     return n;
@@ -710,7 +733,8 @@ static int64_t do_pwrite(int fd,const void *buffer,uint64_t size,int64_t offset)
     int h=host_fd_written(fd);
     if (h<0) return -EBADF;
     touch_for_read(buffer,size);
-    ssize_t n=pwrite(h,buffer,size,offset);
+    ssize_t n;
+    do { n=pwrite(h,buffer,size,offset); } while (n<0 && errno==EINTR);
     return n<0 ? -errno : n;
 }
 static int64_t do_lseek(int fd,int64_t offset,int whence) {

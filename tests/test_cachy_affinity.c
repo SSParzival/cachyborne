@@ -60,6 +60,13 @@ int main(void) {
     assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(last, &actual));
     cachy_pin_thread(pthread_self(), "ShadNet:Reader");
     assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(last, &actual));
+    cachy_pin_thread(pthread_self(), "bbFreeCheck");
+    assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(last, &actual));
+    /* 15-char Linux /proc/<tid>/comm truncated shader workers still resolve to E cores. */
+    cachy_pin_thread(pthread_self(), "bb:ShaderCompil");
+    assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(last, &actual));
+    cachy_pin_thread(pthread_self(), "bb:ShaderRebuil");
+    assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(last, &actual));
     /* Critical render, submission, audio and game threads stay on P cores. */
     cachy_pin_thread(pthread_self(), "bb:GpuComm");
     assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(first, &actual));

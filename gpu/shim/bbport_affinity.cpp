@@ -71,8 +71,7 @@ void KeepHybrid() {
                     --len;
                 }
                 name[len] = '\0';
-                if (!cachy_mesa_worker(name) &&
-                    !strcasestr(name, "audio") && !strcasestr(name, "fmod")) {
+                if (!cachy_is_background_worker(name) && !cachy_is_audio_worker(name)) {
                     continue;
                 }
                 cpu_set_t wanted, current;

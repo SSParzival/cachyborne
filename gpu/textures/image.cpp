@@ -465,7 +465,7 @@ void Image::GetBarriers(Barriers& out, vk::ImageLayout dst_layout, vk::AccessFla
     auto& whole = backing->state;
     auto& parts = backing->subresource_states;
     if (range) {
-        *range = ClampSubresourceRange(*range, info.resources);
+        *range = ClampSubresourceRange(*range, info.resources, info.props.is_volume);
         if (range->extent.levels == 0 || range->extent.layers == 0) {
             return;
         }

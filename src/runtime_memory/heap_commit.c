@@ -15,9 +15,21 @@ static uint64_t trap_now_ns(void);
  * still being made); each taken by the commit of exactly its range. */
 #define AHEAD_SLOTS 4
 #include "../../gpu/shim/bb_env.h"
+static pthread_mutex_t commit_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t ahead_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ahead_cond=PTHREAD_COND_INITIALIZER;
 static struct { int state; uint64_t phys, size; int fd; } ahead[AHEAD_SLOTS]; /* state: 0 free, 1 being made, 2 made */
+static uint64_t commit_inflight_phys, commit_inflight_size;
+
+static int valid_phys_range(uint64_t phys, uint64_t size) {
+    return size && size<=POOL_SIZE && phys<=POOL_SIZE-size && size%PAGE==0 && phys%PAGE==0;
+}
+static int commit_eligible_locked(uint64_t phys, uint64_t size) {
+    uint64_t next;
+    return valid_phys_range(phys,size) && deferred_end>deferred_phys && phys>=deferred_phys &&
+           size<=deferred_end-phys && !region_at(phys,&next) && next>=phys+size &&
+           region_count<MAX_REGIONS;
+}
 static void *ahead_main(void *arg) {
 #ifndef _WIN32
     pthread_setname_np(pthread_self(), "bb:MemAhead");
@@ -39,12 +51,22 @@ static void *ahead_main(void *arg) {
     return NULL;
 }
 void runtime_memory_commit_ahead(uint64_t phys, uint64_t size) {
-    if (!chunk_alloc || private_import || !chunk_fds || !size || size%PAGE || phys%PAGE || phys+size>POOL_SIZE ||
+    if (!chunk_alloc || private_import || !chunk_fds || !valid_phys_range(phys,size) ||
         in_host_only(phys)) return;
+    read_lock();
+    const int eligible=commit_eligible_locked(phys,size);
+    read_unlock();
+    if (!eligible) return;
     pthread_mutex_lock(&ahead_mutex);
+    if (commit_inflight_size && commit_inflight_phys<phys+size &&
+        phys<commit_inflight_phys+commit_inflight_size) {
+        pthread_mutex_unlock(&ahead_mutex); return;
+    }
     size_t slot=AHEAD_SLOTS;
     for (size_t i=0;i<AHEAD_SLOTS;++i) {
-        if (ahead[i].state && ahead[i].phys==phys) { pthread_mutex_unlock(&ahead_mutex); return; }
+        if (ahead[i].state && ahead[i].phys<phys+size && phys<ahead[i].phys+ahead[i].size) {
+            pthread_mutex_unlock(&ahead_mutex); return;
+        }
         if (!ahead[i].state && slot==AHEAD_SLOTS) slot=i;
     }
     if (slot==AHEAD_SLOTS) { pthread_mutex_unlock(&ahead_mutex); return; }
@@ -71,7 +93,21 @@ static int take_ahead(uint64_t phys, uint64_t size, int *fd) {
     pthread_mutex_unlock(&ahead_mutex);
     return took;
 }
+static void commit_unlock(void) {
+    pthread_mutex_lock(&ahead_mutex);
+    commit_inflight_phys=0; commit_inflight_size=0;
+    pthread_mutex_unlock(&ahead_mutex);
+    pthread_mutex_unlock(&commit_mutex);
+}
 int runtime_memory_commit(uint64_t phys, uint64_t size) {
+    if (!valid_phys_range(phys,size)) return -1;
+    /* Serialize heap commits so two threads cannot allocate duplicate GPU chunks for the same
+     * [phys, +size) range (FreeChunk matches by phys+size and would otherwise evict a live chunk).
+     * write_lock() is still NOT held across chunk_alloc(), so GPU readers stay unblocked. */
+    pthread_mutex_lock(&commit_mutex);
+    pthread_mutex_lock(&ahead_mutex);
+    commit_inflight_phys=phys; commit_inflight_size=size;
+    pthread_mutex_unlock(&ahead_mutex);
     /* The GPU library's chunk for the piece, made before the lock (BB_COMMIT_IMPORT_LOCKED=1: under
      * it, as before). The checks below still decide; a chunk made for nothing is given back. */
     static int locked_import=-1;
@@ -81,10 +117,16 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
     int ahead_fd;
     if (take_ahead(phys,size,&ahead_fd)) {
         pre_chunks[0]=(PreChunk){1,ahead_fd,phys,size};
-    } else if (!locked_import && !private_import && chunk_alloc && chunk_fds && phys<POOL_SIZE && size && size%PAGE==0 &&
-        phys%PAGE==0 && phys+size<=POOL_SIZE && !in_host_only(phys)) {
-        const int fd=chunk_alloc(phys,size);
-        if (fd>=0 || fd==CHUNK_IMPORTED) pre_chunks[0]=(PreChunk){1,fd,phys,size};
+    } else if (!locked_import && !private_import && chunk_alloc && chunk_fds && !in_host_only(phys)) {
+        /* Pre-check under read_lock so out-of-range or already-committed calls never allocate a
+         * duplicate GPU chunk for an active range. */
+        read_lock();
+        const int eligible=commit_eligible_locked(phys,size);
+        read_unlock();
+        if (eligible) {
+            const int fd=chunk_alloc(phys,size);
+            if (fd>=0 || fd==CHUNK_IMPORTED) pre_chunks[0]=(PreChunk){1,fd,phys,size};
+        }
     }
     const uint64_t t1=trap_now_ns();
     write_lock();
@@ -93,21 +135,25 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
     if (private_import) {
         /* Private regions: the allocation's region holds it all; the piece's pages get imported. */
         const Region *pr=region_at(phys,&next);
-        if (!(deferred_end>deferred_phys) || phys<deferred_phys || phys+size>deferred_end || !pr ||
-            pr->fd!=CHUNK_PRIVATE || phys+size>pr->phys+pr->size) { write_unlock(); release_pre_chunks(); return -1; }
+        if (!(deferred_end>deferred_phys) || phys<deferred_phys || size>deferred_end-phys || !pr ||
+            pr->fd!=CHUNK_PRIVATE || phys+size>pr->phys+pr->size) {
+            write_unlock(); release_pre_chunks(); commit_unlock(); return -1;
+        }
         const uintptr_t va=pr->va+(phys-pr->phys);
-        if (private_import(phys,size,(void *)va)) { write_unlock(); release_pre_chunks(); return -1; }
+        if (private_import(phys,size,(void *)va)) {
+            write_unlock(); release_pre_chunks(); commit_unlock(); return -1;
+        }
         queue_hook(HOOK_UNMAP,va,size);
         queue_hook(HOOK_MAP,va,size);
         write_unlock();
         release_pre_chunks();
+        commit_unlock();
         flush_hooks();
         printf("Runtime: heap grown: direct memory %#" PRIx64 "+%" PRIu64 " MiB imported by the GPU (private)\n",phys,size>>20);
         return 0;
     }
-    if (!(deferred_end>deferred_phys) || phys<deferred_phys || phys+size>deferred_end || !size ||
-        size%PAGE || phys%PAGE || region_at(phys,&next) || next<phys+size || region_count==MAX_REGIONS) {
-        write_unlock(); release_pre_chunks(); return -1;
+    if (!commit_eligible_locked(phys,size)) {
+        write_unlock(); release_pre_chunks(); commit_unlock(); return -1;
     }
     /* Pages the memfd allocated there (the reservation was touched after all): kept. */
     int touched=0;
@@ -119,7 +165,7 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
     if (touched) {
         saved=malloc(size);
         if (!saved || pread(pool_fd,saved,size,(off_t)phys)!=(ssize_t)size) {
-            free(saved); write_unlock(); release_pre_chunks(); return -1;
+            free(saved); write_unlock(); release_pre_chunks(); commit_unlock(); return -1;
         }
     }
     add_region(phys,size);
@@ -140,6 +186,7 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
         const uint64_t t3=trap_now_ns();
         write_unlock();
         release_pre_chunks();
+        commit_unlock();
         flush_hooks();
         const uint64_t t4=trap_now_ns();
         printf("Runtime: heap grown: direct memory %#" PRIx64 "+%" PRIu64 " MiB imported by the GPU "
@@ -149,7 +196,7 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
     }
     if (!r || r->fd<0) {
         /* No chunk (add_region left the range to the memfd): as it was. */
-        free(saved); write_unlock(); release_pre_chunks(); return -1;
+        free(saved); write_unlock(); release_pre_chunks(); commit_unlock(); return -1;
     }
     if (saved) { memcpy(backing_base+phys,saved,size); free(saved); }
     fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)phys,(off_t)size);
@@ -168,6 +215,8 @@ int runtime_memory_commit(uint64_t phys, uint64_t size) {
         queue_hook(HOOK_MAP,va,b-a);
     }
     write_unlock();
+    release_pre_chunks();
+    commit_unlock();
     flush_hooks();
     printf("Runtime: heap grown: direct memory %#" PRIx64 "+%" PRIu64 " MiB now has its GPU memory%s\n",
            phys,size>>20,touched ? " (the memfd's pages there copied)" : "");

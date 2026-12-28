@@ -38,10 +38,12 @@ class TestingSchemeTests(unittest.TestCase):
             self.assertIn(target, cmake.split("list(APPEND CACHYBORNE_TEST_TARGETS")[-1])
         self.assertIn("set_tests_properties(plugin-host-test PROPERTIES SKIP_RETURN_CODE 77)", cmake)
 
-    def test_build_script_runs_heap_commit_leak_test(self):
+    def test_build_script_runs_heap_commit_leak_and_file_concurrency_tests(self):
         build_sh = (ROOT / "build.sh").read_text(encoding="utf-8")
         self.assertIn("tests/test_heap_commit_leak.c", build_sh)
         self.assertIn("out/heap-commit-leak-test", build_sh)
+        self.assertIn("tests/test_file_concurrency.c", build_sh)
+        self.assertIn("out/file-concurrency-test", build_sh)
 
     def test_optimization_roadmap_doc_present_and_structured(self):
         doc = ROOT / "docs" / "OPTIMIZATION_ROADMAP_2026.md"

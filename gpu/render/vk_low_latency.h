@@ -52,6 +52,12 @@ struct AntiLagStallGuard {
         return false;
     }
 
+    void ResetStreak() noexcept {
+        if (!tripped) {
+            consecutive = 0;
+        }
+    }
+
     [[nodiscard]] bool Tripped() const noexcept {
         return tripped;
     }

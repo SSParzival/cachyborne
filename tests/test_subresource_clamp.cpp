@@ -74,6 +74,46 @@ int main() {
         assert(v0.extent.levels == 0 && v0.extent.layers == 0);
     }
 
-    std::puts("Subresource clamp: PASS (in-bounds, over-extent, overflow, out-of-range base, view clamping)");
+    // 3D volume textures: arrayLayers == 1, depth == 16 (e.g. 16x16x16 color grading LUT / fog).
+    {
+        constexpr SubresourceExtent vol{.levels = 4, .layers = 1};
+
+        // 2DArray slice view preserves depth slices [5, 9) and enforces levelCount == 1 (VUID-04970).
+        constexpr SubresourceRange slice_arr =
+            ClampViewSubresourceRange({{0, 5}, {2, 4}}, vol, /*volume_depth=*/16, false);
+        assert(slice_arr.base.level == 0 && slice_arr.extent.levels == 1);
+        assert(slice_arr.base.layer == 5 && slice_arr.extent.layers == 4);
+
+        // 2D slice view at mip 2 (depth 16 >> 2 = 4 slices) clamps slice to [0, 4) with layerCount == 1.
+        constexpr SubresourceRange slice_2d =
+            ClampViewSubresourceRange({{2, 9}, {3, 8}}, vol, /*volume_depth=*/16, true);
+        assert(slice_2d.base.level == 2 && slice_2d.extent.levels == 1);
+        assert(slice_2d.base.layer == 3 && slice_2d.extent.layers == 1);
+
+        // 3D view (`e3D`) passes volume_depth=0, single_layer_view=true -> baseArrayLayer=0, layerCount=1.
+        constexpr SubresourceRange view_3d =
+            ClampViewSubresourceRange({{1, 7}, {3, 4}}, vol, /*volume_depth=*/0, true);
+        assert(view_3d.base.level == 1 && view_3d.extent.levels == 3);
+        assert(view_3d.base.layer == 0 && view_3d.extent.layers == 1);
+
+        // Non-array 2D view on a 2DArray image enforces layerCount == 1 (VUID-04973).
+        constexpr SubresourceRange single_2d =
+            ClampViewSubresourceRange({{1, 3}, {2, 5}}, tex, /*volume_depth=*/0, true);
+        assert(single_2d.base.level == 1 && single_2d.extent.levels == 2);
+        assert(single_2d.base.layer == 3 && single_2d.extent.layers == 1);
+
+        // 3D volume barrier from a 2D slice view (base.layer = 5 > layers=1) MUST NOT collapse to empty!
+        constexpr SubresourceRange vol_bar =
+            ClampSubresourceRange({{1, 5}, {2, 1}}, vol, /*is_volume=*/true);
+        assert(vol_bar.base.level == 1 && vol_bar.extent.levels == 2);
+        assert(vol_bar.base.layer == 0 && vol_bar.extent.layers == 1);
+
+        // Empty slice count on a volume barrier still collapses to empty.
+        constexpr SubresourceRange vol_empty =
+            ClampSubresourceRange({{0, 5}, {1, 0}}, vol, /*is_volume=*/true);
+        assert(vol_empty.extent.layers == 0);
+    }
+
+    std::puts("Subresource clamp: PASS (in-bounds, over-extent, overflow, out-of-range base, view clamping, 3D volume slices/barriers)");
     return 0;
 }

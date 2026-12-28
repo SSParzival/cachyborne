@@ -47,17 +47,25 @@ static inline int cachy_mesa_worker(const char *name) {
     for (; *queue; ++queue) if (*queue < '0' || *queue > '9') return 0;
     return 1;
 }
+static inline int cachy_is_audio_worker(const char *name) {
+    return name && (strcasestr(name, "audio") || strcasestr(name, "fmod"));
+}
+/* Background worker classification shared by entry pinning and KeepHybrid() /proc reconciliation.
+ * Substrings cover 15-char Linux /proc/<tid>/comm truncation (e.g. "bb:ShaderCompil"). */
+static inline int cachy_is_background_worker(const char *name) {
+    if (!name || cachy_is_audio_worker(name)) return 0;
+    return strstr(name, "ShaderCompil") || strstr(name, "ShaderImport") || strstr(name, "ShaderRebuil") ||
+        strstr(name, "PipeCacheIO") || strstr(name, "AssetWorker") || strstr(name, "Decompress") ||
+        strstr(name, "FsrBuild") || strstr(name, "bb:Affinity") || strstr(name, "bb:StallWatch") ||
+        strstr(name, "bb:MemAhead") || strstr(name, "ImageSpares") || strstr(name, "bbFreeCheck") ||
+        strstr(name, "ShadNet:") || strstr(name, "Matching2:") ||
+        cachy_mesa_worker(name);
+}
 static inline int cachy_select_cpus(const char *name, cpu_set_t *selected) {
     const char *enabled = getenv("BB_CPU_PINNING");
     if (!enabled || strcmp(enabled, "1") || !cachy_allowed_valid) return 0;
     /* Explicit known worker roles; unknown guest threads and all audio stay on P cores. */
-    int audio = name && (strcasestr(name, "audio") || strcasestr(name, "fmod"));
-    int background = !audio && name && (strstr(name, "ShaderCompile") || strstr(name, "ShaderImport") || strstr(name, "ShaderRebuild") || strstr(name, "PipeCacheIO") ||
-        strstr(name, "AssetWorker") || strstr(name, "Decompress") || strstr(name, "FsrBuild") ||
-        strstr(name, "bb:Affinity") || strstr(name, "bb:StallWatch") || strstr(name, "bb:MemAhead") ||
-        strstr(name, "ImageSpares") || strstr(name, "bbFreeCheck") ||
-        strstr(name, "ShadNet:") || strstr(name, "Matching2:") ||
-        cachy_mesa_worker(name));
+    int background = cachy_is_background_worker(name);
     const char *cpus = getenv(background ? "BB_E_CPUS" : "BB_P_CPUS");
     cpu_set_t requested;
     if (!cachy_parse_cpus(cpus ? cpus : (background ? "12-19" : "0-11"), &requested)) return 0;

@@ -73,6 +73,7 @@ void runtime_memory_set_gpu_hooks(RuntimeGpuRange map, RuntimeGpuRange unmap, Ru
 void runtime_memory_set_note_write_hook(RuntimeGpuRange note);
 void runtime_memory_set_cpu_write_hook(RuntimeGpuRange hook);
 void runtime_memory_set_host_only_allocations(uint64_t mask);
+void runtime_arm_shutdown(void);
 int runtime_shutdown_requested(void);
 int runtime_wait_saves_for_shutdown(uint32_t timeout_ms);
 }
@@ -327,6 +328,7 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
             g_window_ready = true;
         }
         g_window_cv.notify_all();
+        runtime_arm_shutdown();
         while (!runtime_shutdown_requested() && window->PollEvents()) {
             SDL_Delay(2);
         }
@@ -336,7 +338,10 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
         if (!runtime_wait_saves_for_shutdown(5000)) {
             LOG_WARNING(Frontend, "Active save did not unmount within 5 s before exit");
         }
-        BbCache::BlobStore::Instance().Flush();
+        if (BbCache::BlobStore::Instance().IsOpened() &&
+            !BbCache::BlobStore::Instance().FlushFor(std::chrono::milliseconds(5000))) {
+            LOG_WARNING(Frontend, "Shader cache did not finish flushing within 5 s before exit");
+        }
         std::fflush(stdout);
         std::_Exit(0);
     });
