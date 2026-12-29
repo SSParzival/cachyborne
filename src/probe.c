@@ -531,6 +531,13 @@ void runtime_restart(void) {
 #endif
 }
 
+#ifdef CACHY_LLVM_PGO_GENERATE
+extern int __llvm_profile_write_file(void);
+void runtime_pgo_flush(void) { (void)__llvm_profile_write_file(); }
+#else
+void runtime_pgo_flush(void) {}
+#endif
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     fault_wait_enabled = bb_env_on("BB_FAULT_WAIT");

@@ -45,6 +45,24 @@ class TestingSchemeTests(unittest.TestCase):
         self.assertIn("tests/test_file_concurrency.c", build_sh)
         self.assertIn("out/file-concurrency-test", build_sh)
 
+    def test_clang_llvm_pgo_and_clean_build_contracts(self):
+        build_sh = (ROOT / "build.sh").read_text(encoding="utf-8")
+        cmake = (ROOT / "gpu" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("--clean-build", build_sh)
+        self.assertIn("-fprofile-generate=", build_sh)
+        self.assertIn("-fprofile-use=", build_sh)
+        self.assertIn("BB_PGO_GENERATE;BB_PGO_CLANG", cmake)
+        self.assertIn("-Wno-backend-plugin", cmake)
+        # Bogus / GCC PGO modes must be rejected before invoking CMake.
+        bad = subprocess.run(
+            ["bash", str(ROOT / "build.sh")],
+            env={"PATH": "/usr/bin:/bin", "BB_PGO": "gcc"},
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("Unsupported BB_PGO", bad.stderr)
+
     def test_optimization_roadmap_doc_present_and_structured(self):
         doc = ROOT / "docs" / "OPTIMIZATION_ROADMAP_2026.md"
         self.assertTrue(doc.is_file())

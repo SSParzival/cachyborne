@@ -263,14 +263,19 @@ bool g_window_ready;
 
 #if defined(BB_PGO_GENERATE) && defined(BB_PGO_CLANG)
 extern "C" int __llvm_profile_write_file(void);
-// Clang's instrumented build (Windows): the counts so far rewritten every 30 s (one file, not
-// summed: no reset), as the game may end through _exit.
+extern "C" __attribute__((weak)) void runtime_pgo_flush(void);
+static void FlushLlvmProfile() {
+    __llvm_profile_write_file();
+    if (runtime_pgo_flush) runtime_pgo_flush();
+}
+// Clang's instrumented build: rewrite counts periodically and right before _Exit so both
+// libbbgpu.so and bb-probe flush even when the game terminates through _Exit.
 static void StartProfileWriter() {
     std::thread([] {
         Common::SetCurrentThreadName("bb:pgo");
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(30));
-            __llvm_profile_write_file();
+            FlushLlvmProfile();
             std::printf("PGO: profile written\n");
         }
     }).detach();
@@ -342,6 +347,9 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
             !BbCache::BlobStore::Instance().FlushFor(std::chrono::milliseconds(5000))) {
             LOG_WARNING(Frontend, "Shader cache did not finish flushing within 5 s before exit");
         }
+#if defined(BB_PGO_GENERATE) && defined(BB_PGO_CLANG)
+        FlushLlvmProfile();
+#endif
         std::fflush(stdout);
         std::_Exit(0);
     });

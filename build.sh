@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
+if [[ ${1:-} == --clean-build ]]; then
+    # Keep installed runtime binaries/libraries and remove compilation/test artifacts.
+    rm -rf out/atrac9 out/libatrac9.a out/gpu-build.log out/gpu-cmake.log out/trophy_test_tmp out/dlss-bridge out/.bb-probe.* out/*-test
+    if [[ -d out/gpu ]]; then
+        find out/gpu -mindepth 1 -maxdepth 1 \
+            ! -name 'libbbgpu.so' ! -name 'libbbnet20.so' ! -name 'rebirth-script-tool' \
+            -exec rm -rf -- {} +
+    fi
+    rm -rf pgo/raw pgo/*.profraw pgo/*.profdata
+    echo "Cleaned build artifacts in $PWD/out and $PWD/pgo (runtime binaries preserved)."
+    exit 0
+fi
 mkdir -p out
 # A user installation can keep missing development packages in this private prefix.
 local_prefix=$PWD/out/native-deps/usr
@@ -24,10 +36,37 @@ if [[ ${BB_LTO:-ON} == ON ]]; then native+=(-flto=thin); fi
 read -r -a includes <<< "$(pkg-config --cflags vulkan sdl3)"
 read -r -a libraries <<< "$(pkg-config --libs vulkan sdl3)"
 # GPU library (shadPS4 video core + drivers), built by CMake into out/gpu/libbbgpu.so.
-# Native Clang builds use ThinLTO. GCC PGO profiles are intentionally rejected.
+# Native Clang builds use ThinLTO and optional Clang LLVM IR PGO (off | generate | use).
 pgo=${BB_PGO:-off}
-[[ $pgo == off ]] || { echo 'Native Clang build: GCC PGO profiles are unsupported; use BB_PGO=off.' >&2; exit 1; }
-mkdir -p pgo
+pgo_dir=$PWD/pgo
+pgo_raw=$pgo_dir/raw
+pgo_data=$pgo_dir/cachyborne.profdata
+pgo_compile=()
+pgo_link=()
+mkdir -p "$pgo_dir"
+case "$pgo" in
+    off) ;;
+    generate)
+        mkdir -p "$pgo_raw"
+        pgo_compile=(-fprofile-generate="$pgo_raw" -DCACHY_LLVM_PGO_GENERATE=1)
+        pgo_link=(-fprofile-generate="$pgo_raw")
+        ;;
+    use)
+        [[ -s $pgo_data ]] || { echo "BB_PGO=use requires $pgo_data (run BB_PGO=generate, play/profile, and merge with llvm-profdata)." >&2; exit 1; }
+        if command -v llvm-profdata >/dev/null; then
+            llvm-profdata show --topn=1 "$pgo_data" >/dev/null 2>&1 || {
+                echo "Invalid Clang LLVM profile $pgo_data (GCC .gcda profiles are unsupported)." >&2
+                exit 1
+            }
+        fi
+        pgo_compile=(-fprofile-use="$pgo_data" -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin)
+        pgo_link=(-fprofile-use="$pgo_data" -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin)
+        ;;
+    *)
+        echo "Unsupported BB_PGO='$pgo': expected off, generate, or use (GCC PGO profiles are incompatible with Clang)." >&2
+        exit 1
+        ;;
+esac
 # Submodules (git clone --recursive, or: git submodule update --init) and this port's changes
 # to FSR-Vulkan (gpu/patches/fsr-vulkan), applied to its working tree once.
 if [[ ! -f gpu/third_party/fsr-vulkan/CMakeLists.txt || ! -f gpu/third_party/imgui/imgui.h || ! -f third_party/LibAtrac9/C/src/decoder.c ]]; then
@@ -78,17 +117,18 @@ fi
 # $ORIGIN/gpu: packaged copies keep the library next to the binary without patching it.
 gpu=(-Lout/gpu -lbbgpu -Wl,-rpath,'$ORIGIN/gpu' -Wl,-rpath,"$PWD/out/gpu" -rdynamic)
 runtime=(src/runtime*.c)
-# Third-party decoders: compiled once, without this project's -Werror policy.
+# Third-party decoders: compiled once per PGO mode, without this project's -Werror policy.
 atrac9=(third_party/LibAtrac9/C/src/*.c)
-if [[ ! -f out/libatrac9.a || build.sh -nt out/libatrac9.a || -n $(find third_party/LibAtrac9/C/src -newer out/libatrac9.a -name '*.c') ]]; then
+if [[ ! -f out/libatrac9.a || ! -f out/atrac9/.pgo-mode || $(cat out/atrac9/.pgo-mode) != "$pgo" || build.sh -nt out/libatrac9.a || -n $(find third_party/LibAtrac9/C/src -newer out/libatrac9.a -name '*.c') ]]; then
     rm -rf out/atrac9 && mkdir -p out/atrac9
-    for source in "${atrac9[@]}"; do "$CC" -std=c99 "${native[@]}" -g -w -c "$source" -o "out/atrac9/$(basename "${source%.c}").o"; done
+    for source in "${atrac9[@]}"; do "$CC" -std=c99 "${native[@]}" "${pgo_compile[@]}" -g -w -c "$source" -o "out/atrac9/$(basename "${source%.c}").o"; done
     ar rcs out/libatrac9.a out/atrac9/*.o
+    printf '%s\n' "$pgo" > out/atrac9/.pgo-mode
 fi
 # Link to a new inode: replacing a running bb-probe directly fails with ETXTBSY.
 probe_temp=$(mktemp out/.bb-probe.XXXXXX)
 trap 'rm -f -- "$probe_temp"' EXIT
-"$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/vulkan_smoke.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o "$probe_temp"
+"$CC" -std=c11 "${native[@]}" "${pgo_compile[@]}" "${link[@]}" "${pgo_link[@]}" -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/vulkan_smoke.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o "$probe_temp"
 chmod 755 "$probe_temp"
 mv -f -- "$probe_temp" out/bb-probe
 echo "Built $PWD/out/bb-probe"
@@ -97,7 +137,7 @@ echo "Built $PWD/out/bb-probe"
 if [[ ${1:-} == --test ]]; then
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad.c "${libraries[@]}" -lm -o out/pad-test
     out/pad-test
-    "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_runtime.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/runtime-test
+    "$CC" -std=c11 "${native[@]}" "${link[@]}" "${pgo_link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_runtime.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/runtime-test
     out/runtime-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread "${includes[@]}" -Isrc tests/test_quit.c -o out/quit-test
     out/quit-test
@@ -105,9 +145,9 @@ if [[ ${1:-} == --test ]]; then
     out/savedata-quit-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_mods.c src/runtime_remote.c -o out/file-mods-test
     out/file-mods-test
-    "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_sema.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/sema-test
+    "$CC" -std=c11 "${native[@]}" "${link[@]}" "${pgo_link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_sema.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/sema-test
     out/sema-test
-    "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_online.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/online-test
+    "$CC" -std=c11 "${native[@]}" "${link[@]}" "${pgo_link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_online.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/online-test
     out/online-test
     "$CC" -std=c11 -D_GNU_SOURCE "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -I. -Isrc tests/test_content.c src/runtime_content.c -o out/content-test
     out/content-test

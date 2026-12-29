@@ -27,7 +27,7 @@ if (( ! user_only )); then
 else
     echo 'Installing for this user with existing system/private-prefix dependencies.'
 fi
-export CC=clang CXX=clang++ BB_LTO=ON BB_PGO=off
+export CC=clang CXX=clang++ BB_LTO=${BB_LTO:-ON} BB_PGO=${BB_PGO:-off}
 if (( ! skip_build )); then bash build.sh; fi
 [[ -x out/bb-probe && -f out/gpu/libbbgpu.so ]] || { echo "Build artifacts missing; run build.sh." >&2; exit 1; }
 bin=${HOME}/.local/bin
