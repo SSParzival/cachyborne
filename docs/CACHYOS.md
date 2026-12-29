@@ -51,10 +51,13 @@ Setup publishes a symlink to a generation containing both the JSON profile and
 a safely quoted Bash execution plan. Warm direct launch does not start Python.
 Diagnostics, legacy regular JSON profiles and cold RAM staging use Python.
 
-The JSON profile lives at `~/.config/cachyborne/game_profile.json`, preferences
-at `settings.json` in the same directory. Generations and saves are under
-`~/.local/share/cachyborne`, Mesa's persistent cache under `~/.cache/cachyborne/mesa`.
-XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_CACHE_HOME are respected.
+All personal state stays inside the checkout, under `local/` (gitignored). The JSON
+profile lives at `local/config/game_profile.json`, preferences at `settings.json` in
+the same directory. Generations and saves are under `local/data` (saves, trophies and
+shader cache in `local/data/user`), Mesa's persistent cache under `local/cache/mesa`.
+When XDG_CONFIG_HOME, XDG_DATA_HOME or XDG_CACHE_HOME is set, `$XDG_…/cachyborne`
+replaces the matching folder. Setup deletes the intermediate images (`boot.bin`,
+`boot-libc.bin`, `eboot.elf`, ~300 MB) once the launch artifacts exist.
 When `auto_prune` is enabled (default), publishing a new configuration removes
 superseded `prepared/` generations, obsolete `/dev/shm` ramdisk trees (before
 staging a new ramdisk copy so RAM is not doubled), and—whenever rendering,

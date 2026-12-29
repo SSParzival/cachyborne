@@ -5,7 +5,7 @@ enable the layers you want and order them: the last enabled layer wins when
 several mods replace the same path. Save and prepare the game again to publish
 the selection. A draft alone does not change an already prepared launch plan.
 
-The default directory is `~/.local/share/cachyborne/mods`. Common layouts are:
+The default directory is `local/data/mods` inside the checkout. Common layouts are:
 
 ```text
 mods/

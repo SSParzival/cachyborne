@@ -7,6 +7,13 @@ import shutil
 import subprocess
 from pathlib import Path
 
+
+def state_dir(variable, name):
+    """The XDG folder when its variable is set; otherwise local/<name> inside this checkout."""
+    value = os.environ.get(variable)
+    return Path(value) / "cachyborne" if value else Path(__file__).resolve().parents[1] / "local" / name
+
+
 CONTROL_BINDINGS = [
     ("cross", "Interactuar / Cruz", "F", "a"),
     ("circle", "Círculo", "", "b"),
@@ -208,7 +215,7 @@ INI_OPTIONS = {
 INI_CANONICAL_FIELDS = {"upscaler": "upscaler", "output_res": "output_res", "game_voice_language": "voice_language"}
 INI_DEFAULTS = {key: spec[0] for key, spec in INI_OPTIONS.items()} | {
     "upscaler": "fsr411", "preset": "0", "sharpen": "1", "sharpness": "0.35", "object_motion": "1",
-    "show_fps": "1", "output_res": "auto", "model_lod": "0", "mouse_look": "1", "mouse_sensitivity": "1.00",
+    "show_fps": "0", "output_res": "auto", "model_lod": "0", "mouse_look": "1", "mouse_sensitivity": "1.00",
     "mouse_invert_y": "0", "mouse_invert_x": "0", "button_prompts": "auto", "game_voice_language": "auto",
     **{"effect_" + key: value for key, value in (("chromatic_aberration", "0"), ("dof", "0"), ("motion_blur", "0"), ("ssao", "1"), ("dynamic_shadows", "0"), ("ssr", "0"), ("bloom", "1"))},
     "skip_intro": "0", "debug_camera": "0", "debug_menu": "0",
@@ -544,7 +551,7 @@ def monitor_output(root, selected=""):
     if not rows:
         if not selected:
             raise ValueError("No se detectó monitor; indica una resolución de salida manual")
-        cfg_path = Path.home() / ".config/cachyborne/settings.json"
+        cfg_path = state_dir("XDG_CONFIG_HOME", "config") / "settings.json"
         if cfg_path.is_file():
             try:
                 import json, re

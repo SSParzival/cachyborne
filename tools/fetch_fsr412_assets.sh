@@ -3,7 +3,8 @@
 # Fetch the verified official AMD SDK 2.4 upscaler and build native Vulkan replay assets.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-data=${XDG_DATA_HOME:-$HOME/.local/share}/cachyborne
+data=${XDG_DATA_HOME:+$XDG_DATA_HOME/cachyborne}
+data=${data:-$root/local/data}
 sdk=$data/fsr-sdk-2.4.0
 output=${1:-$data/fsr4_412}
 mkdir -p "$sdk"

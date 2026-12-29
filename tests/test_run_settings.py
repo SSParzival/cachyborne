@@ -15,6 +15,15 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+
+def _rows(node):
+    if isinstance(node, dict):
+        yield node
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from _rows(child)
+
 class PreparedLaunchTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -525,6 +534,33 @@ class PreparedLaunchTests(unittest.TestCase):
 
 
 class ApplicationIconTests(unittest.TestCase):
+    def test_state_dirs_stay_inside_checkout_unless_xdg_is_set(self):
+        import cachyborne_options
+        # Unset and empty variables both fall back to the checkout.
+        with patch.dict(os.environ, {'XDG_CONFIG_HOME': '', 'XDG_CACHE_HOME': ''}):
+            os.environ.pop('XDG_CONFIG_HOME')
+            os.environ.pop('XDG_DATA_HOME', None)
+            for variable, name in (('XDG_CONFIG_HOME', 'config'), ('XDG_DATA_HOME', 'data'), ('XDG_CACHE_HOME', 'cache')):
+                self.assertEqual(cachyborne_options.state_dir(variable, name), ROOT / 'local' / name)
+            os.environ['XDG_DATA_HOME'] = '/srv/xdg'
+            self.assertEqual(cachyborne_options.state_dir('XDG_DATA_HOME', 'data'), Path('/srv/xdg/cachyborne'))
+        self.assertIn('/local/', (ROOT / '.gitignore').read_text().splitlines())
+
+    def test_launch_script_reads_profile_from_checkout_without_xdg(self):
+        script = (ROOT / 'cachyborne-launch.sh').read_text()
+        self.assertIn('${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/cachyborne}', script)
+        self.assertIn('$here/local/config', script)
+
+    def test_show_fps_defaults_off_everywhere(self):
+        import cachyborne_options
+        self.assertEqual(runner.DEFAULTS['runtime_ini']['show_fps'], '0')
+        self.assertEqual(cachyborne_options.INI_DEFAULTS['show_fps'], '0')
+        schema = json.loads((ROOT / 'launcher/settings_schema.json').read_text())
+        rows = [row for row in _rows(schema) if row.get('key') == 'show_fps']
+        self.assertEqual([row['default'] for row in rows], [False])
+        source = (ROOT / 'launcher/bbport_launcher_common.py').read_text()
+        self.assertIn('    "show_fps": "0",\n', source)
+
     def test_offline_icon_and_wayland_desktop_identity(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'XDG_DATA_HOME': directory}), patch('builtins.print'):
             runner.install_shortcuts()

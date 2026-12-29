@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The profile symlink atomically identifies both JSON and the prepared shell plan.
 set -euo pipefail
-profile=${XDG_CONFIG_HOME:-$HOME/.config}/cachyborne/game_profile.json
+here=$(readlink -f -- "$0"); here=${here%/*}
+config=${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/cachyborne}
+profile=${config:-$here/local/config}/game_profile.json
 if [[ -L $profile ]]; then
     prepared=$(readlink -- "$profile")
     plan=${prepared%/*}/launch.sh
@@ -11,5 +13,4 @@ if [[ -L $profile ]]; then
     fi
 fi
 # Legacy JSON, diagnostics or an unconfigured installation.
-here=$(dirname -- "$(readlink -f -- "$0")")
 exec python3 "$here/launcher/cachyborne.py" launch "$@"

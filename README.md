@@ -131,7 +131,7 @@ cachyborne-setup /path/to/app0 --performance-profile 90
 
 The helper downloads official **AMD SDK 2.4.0 / upscaler 4.1.2.4555**, verifies a
 pinned SHA-256 and builds native Vulkan replay assets in
-`$XDG_DATA_HOME/cachyborne/fsr4_412` (default `~/.local/share`). The DLL is used only
+`local/data/fsr4_412` inside the checkout (or `$XDG_DATA_HOME/cachyborne`). The DLL is used only
 for extraction, not loaded by the Linux game. The internal `fsr411` setting key
 is retained. Missing/invalid assets produce an explicit FSR3 fallback.
 

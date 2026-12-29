@@ -132,7 +132,7 @@ cachyborne-setup /ruta/al/app0 --performance-profile 90
 ```
 
 El helper descarga la DLL oficial **4.1.2.4555 del SDK 2.4.0**, verifica SHA-256 y
-genera shaders/modelos locales en `~/.local/share/cachyborne/fsr4_412` (o XDG).
+genera shaders/modelos locales en `local/data/fsr4_412` dentro del checkout (o XDG).
 La DLL se usa durante la extracción; el juego ejecuta el modelo directamente en
 Vulkan. La clave interna `fsr411` se conserva por compatibilidad. Si faltan assets
 válidos, se informa y se prepara FSR3 como alternativa.

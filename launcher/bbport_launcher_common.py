@@ -36,6 +36,7 @@ PACKAGED = bool(os.environ.get("BB_PREBUILT"))
 DATA_DIR = Path(os.environ.get("BB_DATA_DIR", PORT_DIR))
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "bbport-launcher"
 CONFIG_FILE = CONFIG_DIR / "settings.json"
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "cachyborne"
 MAX_LOG_LINES = 5000
 # FSR 4.1.1 assets built from the user's AMD DLL (tools/fsr4cap, also in the package).
 FSR4CAP_DIR = PORT_DIR / "tools" / "fsr4cap"
@@ -229,7 +230,7 @@ INI_DEFAULTS = {
     "sharpen": "1",
     "sharpness": "0.35",
     "object_motion": "1",
-    "show_fps": "1",
+    "show_fps": "0",
     "vbao": "1",
     "anti_aliasing": "smaa",
     "texture_quality": "full",
@@ -416,9 +417,7 @@ def _clear_directory_contents(directory):
 def purge_previous_cache(previous_user_dir=None, current_user_dir=None, cache_dir=None,
                          config_changed=False):
     """Purge obsolete shader/Mesa caches when applying a new configuration, preserving saves."""
-    cache_root = Path(cache_dir) if cache_dir is not None else (
-        Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "cachyborne"
-    )
+    cache_root = Path(cache_dir) if cache_dir is not None else CACHE_DIR
     user_dirs = []
     for candidate in (previous_user_dir, current_user_dir):
         if candidate:

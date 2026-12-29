@@ -224,6 +224,35 @@ class DiskAndEfficiencyTests(unittest.TestCase):
         self.assertFalse(old_gen.exists())
         self.assertTrue(Path(profile['prepared']).is_dir())
 
+    def test_setup_profile_keeps_launch_artifacts_and_drops_intermediates(self):
+        game = self.base / 'CUSA03173'
+        _fake_game(game)
+        out_bin = self.base / 'out'
+        out_bin.mkdir(parents=True, exist_ok=True)
+        (out_bin / 'bb-probe').write_bytes(b'#!/bin/sh\n')
+        (out_bin / 'bb-probe').chmod(0o755)
+        (self.base / 'assets/icons').mkdir(parents=True, exist_ok=True)
+        settings = copy.deepcopy(core.DEFAULTS) | dict(runtime_env={'BB_GUEST_VRAM': '0'}, upscaler='fsr3')
+
+        def fake_tool(command, **_kwargs):
+            if '--out' in command:
+                out = Path(command[command.index('--out') + 1])
+                for artifact in (*core.ARTIFACTS, *core.INTERMEDIATES):
+                    if artifact != 'bbport.ini':
+                        (out / artifact).write_bytes(b'prepared')
+            return mock.Mock(returncode=0)
+
+        import game_check
+        with mock.patch.object(core, 'amd_gtt_budget', return_value=(16 * 1024**3, None)), \
+             mock.patch.object(game_check, 'image_sha256', return_value='hash'), \
+             mock.patch.object(game_check, 'problem', return_value=None), \
+             mock.patch('subprocess.run', side_effect=fake_tool):
+            profile = core.setup(str(game), settings)
+        prepared = Path(profile['prepared'])
+        self.assertTrue(all((prepared / name).stat().st_size for name in core.ARTIFACTS))
+        self.assertFalse(any((prepared / name).exists() for name in core.INTERMEDIATES))
+        self.assertIn('show_fps=0\n', (prepared / 'bbport.ini').read_text())
+
     def test_setup_purges_previous_shader_and_mesa_caches_on_config_change_preserving_saves(self):
         game = self.base / 'CUSA03173'
         _fake_game(game)

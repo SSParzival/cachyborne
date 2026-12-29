@@ -995,7 +995,7 @@
      "key": "show_fps",
      "type": "bool",
      "store": "ini",
-     "default": true,
+     "default": false,
      "title": {
       "en": "Show FPS",
       "pt_BR": "Mostrar FPS",

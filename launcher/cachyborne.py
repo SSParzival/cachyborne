@@ -16,11 +16,11 @@ import uuid
 from bbport_i18n import language, tr
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'cachyborne'
-DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'cachyborne'
+from cachyborne_options import INI_DEFAULTS, RETIRED_ENV, state_dir, validate_ini
+CONFIG = state_dir('XDG_CONFIG_HOME', 'config')
+DATA = state_dir('XDG_DATA_HOME', 'data')
 RAM_ROOT = Path('/dev/shm') / f'cachyborne_ram_{os.getuid()}'
-CACHE = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'cachyborne'
-from cachyborne_options import INI_DEFAULTS, RETIRED_ENV, validate_ini
+CACHE = state_dir('XDG_CACHE_HOME', 'cache')
 from bbport_graphics_memory import GRAPHICS_VRAM_MODES, direct_pool_mb, graphics_vram_layout, validate_heap_patches
 
 DEFAULTS = dict(fault_wait=False, voice_language='eng', memory_profile='16gb', pinning=True, p_cpus='0-11', e_cpus='12-19', ramdisk=False,
@@ -32,11 +32,13 @@ DEFAULTS = dict(fault_wait=False, voice_language='eng', memory_profile='16gb', p
                 scheduler='current', fsr4_dir='', fsr411_dll='', fsr411_loader='', fsr412_driver='', dlss_fg_library='', dlss_library='', fsr411_dir=str(DATA / 'fsr4_412'), mods_dir='', mods_enabled=True, mods_config='', change_appearance=False, rebirth=False, messenger_gifts=False,
                 patches_dir='', patches_config='', user_dir='', runtime_env={'BB_GUEST_VRAM':'0'}, original_settings={},
                 runtime_ini=INI_DEFAULTS | {'preset': '0', 'sharpen': '1', 'sharpness': '0.35', 'object_motion': '1',
-                             'show_fps': '1', 'menu_language': 'es', 'live_resolution': '0', 'effect_chromatic_aberration': '0', 'effect_dof': '0',
+                             'show_fps': '0', 'menu_language': 'es', 'live_resolution': '0', 'effect_chromatic_aberration': '0', 'effect_dof': '0',
                              'effect_motion_blur': '0', 'skip_intro': '1'})
 ICON_URL = ('https://image.api.playstation.com/vulcan/img/rnd/202010/2614/'
             'O2Z66UWrZH8zcejxopwWxhGu.png?w=512&h=512')
 ARTIFACTS = ('boot-linked.bin', 'patches.bin', 'content.bin', 'bbport.ini')
+# Setup-only stages of the linked image (~300 MB); launch never reads them.
+INTERMEDIATES = ('boot.bin', 'boot-libc.bin', 'eboot.elf')
 
 
 def read_json(path, fallback=None):
@@ -850,6 +852,8 @@ def setup(game, settings=None):
         for name in ARTIFACTS:
             if not (out / name).is_file() or not (out / name).stat().st_size:
                 raise RuntimeError(tr('Setup did not create {}').format(name))
+        for name in INTERMEDIATES:
+            (out / name).unlink(missing_ok=True)
         if setup_env.get('BB_GUEST_VRAM') in GRAPHICS_VRAM_MODES:
             validate_heap_patches((out / 'patches.bin').read_bytes(), s)
         user = Path(s.get('user_dir') or DATA / 'user').expanduser().resolve()

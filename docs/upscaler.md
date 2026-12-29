@@ -25,7 +25,7 @@ into the native Linux game process.
 Fresh extraction requires the dependencies described by
 `tools/fsr4cap/build_assets.sh`, an installed usable Proton build and its Steam
 runtime (or umu). Existing tools can be reused with `BB_FSR4CAP_TOOLS`.
-Assets default to `$XDG_DATA_HOME/cachyborne/fsr4_412`; select another directory
+Assets default to `local/data/fsr4_412` (or `$XDG_DATA_HOME/cachyborne/fsr4_412`); select another directory
 in Midnight's FSR assets field. The 4.1.x DLL and optional loader fields are for
 manual extraction, not libraries loaded at game startup.
 

@@ -12,6 +12,7 @@ def configure_module():
     editor.DATA_DIR = core.DATA / 'editor'
     editor.CONFIG_DIR = core.CONFIG / 'editor'
     editor.CONFIG_FILE = editor.CONFIG_DIR / 'settings.json'
+    editor.CACHE_DIR = core.CACHE
     editor.DATA_DIR.mkdir(parents=True, exist_ok=True)
     return editor
 

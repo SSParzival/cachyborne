@@ -1,6 +1,8 @@
 out/
 __pycache__/
 user/
+# Personal state of this checkout: config, prepared game, saves, trophies and caches
+/local/
 *.mp4
 bbport.ini
 fsr4_shaders/
