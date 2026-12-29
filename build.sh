@@ -10,6 +10,7 @@ if [[ ${1:-} == --clean-build ]]; then
             -exec rm -rf -- {} +
     fi
     rm -rf pgo/raw pgo/*.profraw pgo/*.profdata
+    rmdir pgo 2>/dev/null || true
     echo "Cleaned build artifacts in $PWD/out and $PWD/pgo (runtime binaries preserved)."
     exit 0
 fi
@@ -43,7 +44,6 @@ pgo_raw=$pgo_dir/raw
 pgo_data=$pgo_dir/cachyborne.profdata
 pgo_compile=()
 pgo_link=()
-mkdir -p "$pgo_dir"
 case "$pgo" in
     off) ;;
     generate)
@@ -128,7 +128,7 @@ fi
 # Link to a new inode: replacing a running bb-probe directly fails with ETXTBSY.
 probe_temp=$(mktemp out/.bb-probe.XXXXXX)
 trap 'rm -f -- "$probe_temp"' EXIT
-"$CC" -std=c11 "${native[@]}" "${pgo_compile[@]}" "${link[@]}" "${pgo_link[@]}" -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/vulkan_smoke.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o "$probe_temp"
+"$CC" -std=c11 "${native[@]}" "${pgo_compile[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/vulkan_smoke.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o "$probe_temp"
 chmod 755 "$probe_temp"
 mv -f -- "$probe_temp" out/bb-probe
 echo "Built $PWD/out/bb-probe"
@@ -138,7 +138,7 @@ if [[ ${1:-} == --test ]]; then
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad.c "${libraries[@]}" -lm -o out/pad-test
     out/pad-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" "${pgo_link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_runtime.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/runtime-test
-    out/runtime-test
+    LLVM_PROFILE_FILE=/dev/null out/runtime-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread "${includes[@]}" -Isrc tests/test_quit.c -o out/quit-test
     out/quit-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread "${includes[@]}" -Isrc tests/test_savedata_quit.c -o out/savedata-quit-test
@@ -146,9 +146,9 @@ if [[ ${1:-} == --test ]]; then
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_mods.c src/runtime_remote.c -o out/file-mods-test
     out/file-mods-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" "${pgo_link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_sema.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/sema-test
-    out/sema-test
+    LLVM_PROFILE_FILE=/dev/null out/sema-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" "${pgo_link[@]}" -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_online.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/online-test
-    out/online-test
+    LLVM_PROFILE_FILE=/dev/null out/online-test
     "$CC" -std=c11 -D_GNU_SOURCE "${native[@]}" "${link[@]}" -g -Wall -Wextra -Werror -I. -Isrc tests/test_content.c src/runtime_content.c -o out/content-test
     out/content-test
     "$CC" -std=c11 "${native[@]}" "${link[@]}" -Wall -Wextra -Werror -pthread -I. tests/test_cachy_affinity.c -o out/cachy-affinity-test

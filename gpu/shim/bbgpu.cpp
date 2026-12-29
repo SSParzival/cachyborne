@@ -3,6 +3,7 @@
 #include "render/latency.h"
 #include "render/blob_store.h"
 #include "bbport_affinity.h"
+#include "bbport_threads.h"
 #include "shim/bb_env.h"
 #include "bbport_write_log.h"
 #include "bbport_frame_rate.h"
@@ -264,18 +265,25 @@ bool g_window_ready;
 #if defined(BB_PGO_GENERATE) && defined(BB_PGO_CLANG)
 extern "C" int __llvm_profile_write_file(void);
 extern "C" __attribute__((weak)) void runtime_pgo_flush(void);
-static void FlushLlvmProfile() {
+static std::mutex g_pgo_flush_mutex;
+static std::atomic<bool> g_pgo_exiting{false};
+static void FlushLlvmProfileLocked() {
     __llvm_profile_write_file();
     if (runtime_pgo_flush) runtime_pgo_flush();
 }
 // Clang's instrumented build: rewrite counts periodically and right before _Exit so both
-// libbbgpu.so and bb-probe flush even when the game terminates through _Exit.
+// libbbgpu.so and bb-probe flush cleanly without concurrent writes to the .profraw files.
 static void StartProfileWriter() {
     std::thread([] {
         Common::SetCurrentThreadName("bb:pgo");
+        BbThreads::MakeBackground();
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(30));
-            FlushLlvmProfile();
+            std::scoped_lock lock{g_pgo_flush_mutex};
+            if (g_pgo_exiting.load(std::memory_order_acquire)) {
+                return;
+            }
+            FlushLlvmProfileLocked();
             std::printf("PGO: profile written\n");
         }
     }).detach();
@@ -289,6 +297,7 @@ extern "C" void __gcov_reset(void);
 static void StartProfileWriter() {
     std::thread([] {
         Common::SetCurrentThreadName("bb:pgo");
+        BbThreads::MakeBackground();
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(30));
             __gcov_dump();
@@ -348,7 +357,10 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
             LOG_WARNING(Frontend, "Shader cache did not finish flushing within 5 s before exit");
         }
 #if defined(BB_PGO_GENERATE) && defined(BB_PGO_CLANG)
-        FlushLlvmProfile();
+        // Hold g_pgo_flush_mutex across _Exit so bb:pgo cannot race or truncate a write mid-exit.
+        std::unique_lock pgo_lock{g_pgo_flush_mutex};
+        g_pgo_exiting.store(true, std::memory_order_release);
+        FlushLlvmProfileLocked();
 #endif
         std::fflush(stdout);
         std::_Exit(0);

@@ -57,8 +57,8 @@ static inline int cachy_is_background_worker(const char *name) {
     return strstr(name, "ShaderCompil") || strstr(name, "ShaderImport") || strstr(name, "ShaderRebuil") ||
         strstr(name, "PipeCacheIO") || strstr(name, "AssetWorker") || strstr(name, "Decompress") ||
         strstr(name, "FsrBuild") || strstr(name, "bb:Affinity") || strstr(name, "bb:StallWatch") ||
-        strstr(name, "bb:MemAhead") || strstr(name, "ImageSpares") || strstr(name, "bbFreeCheck") ||
-        strstr(name, "ShadNet:") || strstr(name, "Matching2:") ||
+        strstr(name, "bb:MemAhead") || strstr(name, "bb:pgo") || strstr(name, "ImageSpares") ||
+        strstr(name, "bbFreeCheck") || strstr(name, "ShadNet:") || strstr(name, "Matching2:") ||
         cachy_mesa_worker(name);
 }
 static inline int cachy_select_cpus(const char *name, cpu_set_t *selected) {

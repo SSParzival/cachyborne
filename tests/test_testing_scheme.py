@@ -48,11 +48,20 @@ class TestingSchemeTests(unittest.TestCase):
     def test_clang_llvm_pgo_and_clean_build_contracts(self):
         build_sh = (ROOT / "build.sh").read_text(encoding="utf-8")
         cmake = (ROOT / "gpu" / "CMakeLists.txt").read_text(encoding="utf-8")
+        bbgpu = (ROOT / "gpu" / "shim" / "bbgpu.cpp").read_text(encoding="utf-8")
+        affinity = (ROOT / "src" / "cachy_affinity.h").read_text(encoding="utf-8")
         self.assertIn("--clean-build", build_sh)
+        self.assertIn("rmdir pgo", build_sh)
+        self.assertIn("LLVM_PROFILE_FILE=/dev/null out/runtime-test", build_sh)
         self.assertIn("-fprofile-generate=", build_sh)
         self.assertIn("-fprofile-use=", build_sh)
         self.assertIn("BB_PGO_GENERATE;BB_PGO_CLANG", cmake)
         self.assertIn("-Wno-backend-plugin", cmake)
+        self.assertIn("add_link_options(-fprofile-use=${pgo_data} -Wno-backend-plugin)", cmake)
+        self.assertIn("g_pgo_flush_mutex", bbgpu)
+        self.assertIn("g_pgo_exiting", bbgpu)
+        self.assertIn("BbThreads::MakeBackground()", bbgpu)
+        self.assertIn('strstr(name, "bb:pgo")', affinity)
         # Bogus / GCC PGO modes must be rejected before invoking CMake.
         bad = subprocess.run(
             ["bash", str(ROOT / "build.sh")],
@@ -62,6 +71,17 @@ class TestingSchemeTests(unittest.TestCase):
         )
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("Unsupported BB_PGO", bad.stderr)
+        # BB_PGO=use without a merged profile must fail fast before CMake.
+        pgo_data = ROOT / "pgo" / "cachyborne.profdata"
+        if not pgo_data.exists():
+            missing = subprocess.run(
+                ["bash", str(ROOT / "build.sh")],
+                env={"PATH": "/usr/bin:/bin", "BB_PGO": "use"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("BB_PGO=use requires", missing.stderr)
 
     def test_optimization_roadmap_doc_present_and_structured(self):
         doc = ROOT / "docs" / "OPTIMIZATION_ROADMAP_2026.md"

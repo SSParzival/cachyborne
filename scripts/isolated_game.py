@@ -154,7 +154,7 @@ def headless_command(command, env, size='2560x1440', fps=60, *, audio=False):
             '-w', str(width), '-h', str(height), '-r', str(fps), '--', *command], env
 
 
-def stop_group(process):
+def stop_group(process, grace=3.0):
     """The compositor and game share the session created by Popen."""
     try:
         os.killpg(process.pid, signal.SIGTERM)
@@ -164,8 +164,16 @@ def stop_group(process):
         process.wait(timeout=10)
     except subprocess.TimeoutExpired:
         pass
-    # Waiting for the compositor only reaps the session leader. Its reaper or
-    # game may still be alive after it exits, including after a memory abort.
+    # Waiting for the compositor only reaps the session leader. Give owned children
+    # (such as bb-probe flushing saves/shader cache/PGO on SIGTERM) a short grace
+    # period to exit cleanly before escalating to SIGKILL.
+    deadline = time.monotonic() + max(0.0, float(grace))
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
     # Always finish the owned group, even when the leader has already exited.
     try:
         os.killpg(process.pid, signal.SIGKILL)

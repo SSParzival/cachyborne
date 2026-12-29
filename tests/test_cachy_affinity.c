@@ -71,6 +71,8 @@ int main(int argc, char **argv) {
     assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(last, &actual));
     cachy_pin_thread(pthread_self(), "bb:MemAhead");
     assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(last, &actual));
+    cachy_pin_thread(pthread_self(), "bb:pgo");
+    assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(last, &actual));
     cachy_pin_thread(pthread_self(), "ImageSpares");
     assert(sched_getaffinity(0, sizeof(actual), &actual) == 0 && CPU_ISSET(last, &actual));
     cachy_pin_thread(pthread_self(), "ShadNet:Reader");
